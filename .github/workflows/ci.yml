@@ -24,7 +24,7 @@ jobs:
             bin/zeek-node-supervise bin/zeek-node-touch-logs bin/zeek-node-ics-install \
             bin/wazuh-agent-configure bin/wazuh-agent-run
       - name: python
-        run: python3 -m py_compile bin/zeek-node-intel-sync tests/gen-test-pcap.py
+        run: python3 -m py_compile bin/zeek-node-intel-sync bin/zeek-node-first-seen tests/gen-test-pcap.py
       - name: systemd units
         run: |
           for u in systemd/*.service systemd/*.timer; do

@@ -37,6 +37,7 @@ declare -A CONFIG_DEFAULTS=(
     [ZEEK_DHCP_SERVERS]=""
     [ZEEK_FIRST_SEEN]="yes"
     [ZEEK_FIRST_SEEN_LEARN_DAYS]="7"
+    [ZEEK_FIRST_SEEN_FORGET_DAYS]="180"
     [ZEEK_OT_NETS]=""
     [ZEEK_INTEL_SYNC]="yes"
     [ZEEK_INTEL_BASE_URL]="https://raw.githubusercontent.com/UK-Cyber-Defence/wazuh/main/lists"
@@ -275,6 +276,7 @@ validate_zeek_config() {
     valid_yes_no ZEEK_FIRST_SEEN "${CFG[ZEEK_FIRST_SEEN]}"
     _re_check ZEEK_FIRST_SEEN_LEARN_DAYS "${CFG[ZEEK_FIRST_SEEN_LEARN_DAYS]}" '^[0-9]{1,3}$' "use a number of days, 0 or more"
     (( 10#${CFG[ZEEK_FIRST_SEEN_LEARN_DAYS]} <= 365 )) || die "ZEEK_FIRST_SEEN_LEARN_DAYS is longer than a year"
+    _re_check ZEEK_FIRST_SEEN_FORGET_DAYS "${CFG[ZEEK_FIRST_SEEN_FORGET_DAYS]}" '^[0-9]{1,4}$' "use a number of days, or 0 never to forget"
     split_list "${CFG[ZEEK_OT_NETS]}" items
     for i in "${items[@]}"; do valid_cidr ZEEK_OT_NETS "${i}"; done
 

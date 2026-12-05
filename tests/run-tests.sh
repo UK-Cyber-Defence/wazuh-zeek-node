@@ -240,6 +240,25 @@ sys.exit(1)' "${OUT}/alerts.json"; then
     printf '  FAIL bulk blog rules (132701/132703/132706/132707) raised stored alerts\n'; fail=1
 fi
 
+# The first-seen command, against the database Zeek is using. The tests are
+# strings that fs_check evaluates, so their expansions are meant to be late.
+# shellcheck disable=SC2317,SC2329
+fs() { compose exec -T zeek /opt/zeek-node/bin/zeek-node-first-seen "$@"; }
+fs_check() {   # $1 = description, $2 = a test that must succeed
+    if eval "$2" >/dev/null 2>&1; then printf '  PASS %-16s %s\n' "first-seen" "$1"
+    else printf '  FAIL %-16s %s\n' "first-seen" "$1"; fail=1; fi
+}
+# shellcheck disable=SC2016
+fs_check "status reports what is known" 'grep -q "known    : [1-9]" <<< "$(fs status)"'
+# shellcheck disable=SC2016
+fs_check "list shows a device Zeek recorded" 'grep -q "^device 192.168.10.20 " <<< "$(fs list device)"'
+# shellcheck disable=SC2016
+fs_check "approve records an entry" 'grep -q "^approved" <<< "$(fs approve peer 502/tcp 192.168.10.250 192.168.10.20)" && grep -q "^peer 502/tcp 192.168.10.250 192.168.10.20 " <<< "$(fs list peer)"'
+# shellcheck disable=SC2016
+fs_check "forget removes it" 'grep -q "^forgot" <<< "$(fs forget --host 192.168.10.250)" && ! grep -q "192.168.10.250" <<< "$(fs list)"'
+# shellcheck disable=SC2016
+fs_check "the database still belongs to zeek" '[[ -z "$(compose exec -T zeek sh -c "find /var/lib/zeek-node/state ! -user zeek")" ]]'
+
 # On failure, show what Zeek wrote and what the agent reported, so a
 # failure in CI can be traced to the stage that lost the record.
 diagnose() {

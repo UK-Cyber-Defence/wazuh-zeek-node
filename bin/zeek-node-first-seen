@@ -1,0 +1,301 @@
+#!/usr/bin/python3 -I
+"""
+UK Cyber Defence - Zeek node: manage the first-seen database.
+
+Usage:
+  zeek-node-first-seen status
+  zeek-node-first-seen list [device|peer|op] [--json]
+  zeek-node-first-seen approve device ADDRESS
+  zeek-node-first-seen approve peer PORT CLIENT SERVER
+  zeek-node-first-seen approve op PROTOCOL SOURCE DESTINATION OPERATION
+  zeek-node-first-seen forget device|peer|op ... (as for approve)
+  zeek-node-first-seen forget --host ADDRESS
+  zeek-node-first-seen forget --all --yes
+  zeek-node-first-seen relearn
+
+The node remembers what it has seen on industrial networks in an SQLite
+database and reports what is new (zeek/site/ukcd/first-seen.zeek). This
+command looks after that database while Zeek runs:
+
+  status   where the database is, when learning ends and what it holds
+  list     what is known, one entry a line in the form approve and forget take
+  approve  record something before it happens, so that a planned change (a
+           new HMI, a new engineering workstation, a first program download)
+           is not reported
+  forget   remove entries, so that they are reported if seen again
+  relearn  start the learning period again from now, keeping what is known
+
+Examples:
+  zeek-node-first-seen approve device 10.20.30.77
+  zeek-node-first-seen approve peer 502/tcp 10.20.30.77 10.20.30.10
+  zeek-node-first-seen approve op modbus 10.20.30.77 10.20.30.10 WRITE_SINGLE_REGISTER
+  zeek-node-first-seen forget --host 10.20.30.77
+
+Zeek looks at the database again within the hour, so a change takes effect
+without a restart. Run as root or as the zeek user; as root it takes the
+identity of the database's owner before opening it, so that it never leaves
+files there that Zeek cannot write. Standard library only.
+"""
+import ipaddress
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+
+CONFIG_FILE = os.environ.get("ZEEK_NODE_CONFIG", "/etc/zeek-node/zeek-node.conf")
+DATABASE = os.environ.get("ZEEK_NODE_FIRST_SEEN_DB", "/var/lib/zeek-node/state/first-seen.sqlite")
+TABLE = "ukcd_first_seen"
+PREFIX = b"JSONv1;"                 # Zeek's storage serialisation
+CREATED = "meta|created"
+ME = "zeek-node-first-seen"
+
+PORT_RE = re.compile(r"^\d{1,5}/(tcp|udp)$")
+PROTOCOL_RE = re.compile(r"^[a-z0-9_.+-]{1,32}$")
+OPERATION_RE = re.compile(r"^[A-Za-z0-9_.:+()/ -]{1,80}$")
+
+
+def die(msg, code=1):
+    print("%s: %s" % (ME, msg), file=sys.stderr)
+    sys.exit(code)
+
+
+def config_value(key, default):
+    """The value from the environment, else the node config file (parsed, not executed)."""
+    if key in os.environ:
+        return os.environ[key]
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"^%s=(.*)$" % re.escape(key), line.strip())
+                if m:
+                    v = m.group(1)
+                    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                        v = v[1:-1]
+                    return v
+    except OSError:
+        pass
+    return default
+
+
+def config_days(key, default):
+    v = config_value(key, str(default))
+    return int(v) if re.match(r"^\d{1,4}$", v) else default
+
+
+def utc(t):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t))
+
+
+def address(text):
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        die("'%s' is not an IP address" % text)
+
+
+def make_key(kind, args):
+    """The database key for an entry given as on the command line."""
+    if kind == "device":
+        if len(args) != 1:
+            die("device takes one address")
+        return "device|%s" % address(args[0])
+    if kind == "peer":
+        if len(args) != 3:
+            die("peer takes a port and two addresses, for example: peer 502/tcp 10.0.0.5 10.0.0.20")
+        if not PORT_RE.match(args[0]) or int(args[0].split("/")[0]) > 65535:
+            die("'%s' is not a port such as 502/tcp" % args[0])
+        return "peer|%s|%s|%s" % (args[0], address(args[1]), address(args[2]))
+    if kind == "op":
+        if len(args) != 4:
+            die("op takes a protocol, two addresses and an operation, for example: "
+                "op modbus 10.0.0.5 10.0.0.20 WRITE_SINGLE_REGISTER")
+        protocol = args[0].lower()
+        if not PROTOCOL_RE.match(protocol):
+            die("'%s' is not a protocol name as ics_wazuh.log gives it (ics_protocol)" % args[0])
+        if not OPERATION_RE.match(args[3]):
+            die("'%s' is not an operation as ics_wazuh.log gives it (ics_operation)" % args[3])
+        return "op|%s|%s|%s|%s" % (protocol, address(args[1]), address(args[2]), args[3])
+    die("the kind must be device, peer or op")
+
+
+def show(key):
+    """An entry as the command line takes it."""
+    return key.replace("|", " ")
+
+
+def encode(value):
+    return PREFIX + json.dumps(value).encode()
+
+
+def decode(blob):
+    if isinstance(blob, str):
+        blob = blob.encode()
+    if not blob.startswith(PREFIX):
+        die("the database is in a format this command does not know; it was written by a different Zeek version")
+    return json.loads(blob[len(PREFIX):])
+
+
+def open_database():
+    if not os.path.exists(DATABASE):
+        die("there is no database yet at %s. Zeek creates it at its first sighting "
+            "(ZEEK_FIRST_SEEN=yes and the sensor running)." % DATABASE, 2)
+    st = os.stat(DATABASE)
+    if os.geteuid() == 0 and st.st_uid != 0:
+        # Work as the database's owner: SQLite creates journal files beside
+        # the database, and Zeek must be able to write them afterwards.
+        os.setgroups([])
+        os.setgid(st.st_gid)
+        os.setuid(st.st_uid)
+    try:
+        db = sqlite3.connect(DATABASE, timeout=10)
+        db.execute("SELECT 1 FROM %s LIMIT 1" % TABLE)
+    except sqlite3.Error as exc:
+        die("cannot open %s: %s" % (DATABASE, exc), 2)
+    return db
+
+
+def entries(db):
+    """(key, time recorded or renewed, time forgotten or 0) for each live entry."""
+    now = time.time()
+    out = []
+    for key, value, expire in db.execute("SELECT key_str, value_str, expire_time FROM %s" % TABLE):
+        expire = expire or 0
+        if 0 < expire <= now:
+            continue                 # forgotten; Zeek removes the row shortly
+        out.append((decode(key), float(decode(value)), expire))
+    return sorted(out)
+
+
+def cmd_status(db):
+    learn = config_days("ZEEK_FIRST_SEEN_LEARN_DAYS", 7)
+    forget = config_days("ZEEK_FIRST_SEEN_FORGET_DAYS", 180)
+    rows = entries(db)
+    created = [t for k, t, _ in rows if k == CREATED]
+    counts = {"device": 0, "peer": 0, "op": 0}
+    for k, _, _ in rows:
+        kind = k.split("|", 1)[0]
+        if kind in counts:
+            counts[kind] += 1
+    print("database : %s" % DATABASE)
+    if config_value("ZEEK_FIRST_SEEN", "yes") != "yes":
+        print("detection: off (ZEEK_FIRST_SEEN=no)")
+    if not created:
+        print("learning : not started (nothing has been seen yet)")
+    else:
+        end = created[0] + learn * 86400
+        if learn == 0:
+            print("learning : none (ZEEK_FIRST_SEEN_LEARN_DAYS=0); reporting since %s" % utc(created[0]))
+        elif time.time() < end:
+            print("learning : until %s (started %s); nothing is reported before then" % (utc(end), utc(created[0])))
+        else:
+            print("learning : finished %s (started %s); new sightings are reported" % (utc(end), utc(created[0])))
+    print("forgetting: %s" % ("never" if forget == 0 else "sightings not repeated for about %d days" % forget))
+    print("known    : %d device(s), %d pair(s) of hosts on industrial services, %d operation(s)"
+          % (counts["device"], counts["peer"], counts["op"]))
+
+
+def cmd_list(db, args):
+    as_json = "--json" in args
+    kinds = [a for a in args if a != "--json"]
+    if len(kinds) > 1 or (kinds and kinds[0] not in ("device", "peer", "op")):
+        die("list takes device, peer or op, and --json")
+    for key, seen, expire in entries(db):
+        kind = key.split("|", 1)[0]
+        if key == CREATED or (kinds and kind != kinds[0]):
+            continue
+        if as_json:
+            print(json.dumps({"kind": kind, "entry": show(key), "recorded": int(seen),
+                              "forgotten_after": int(expire) or None}))
+        else:
+            print("%-72s recorded %s%s" % (show(key), utc(seen),
+                                           ", forgotten after %s" % utc(expire) if expire else ""))
+
+
+def cmd_approve(db, args):
+    if not args:
+        die("approve what? See --help")
+    key = make_key(args[0], args[1:])
+    forget = config_days("ZEEK_FIRST_SEEN_FORGET_DAYS", 180)
+    now = time.time()
+    expire = now + forget * 86400 if forget else 0.0
+    with db:
+        # The learning period must have a start, or approving the first
+        # entry would start it at Zeek's next sighting instead.
+        db.execute("INSERT OR IGNORE INTO %s (key_str, value_str, expire_time) VALUES (?, ?, 0.0)" % TABLE,
+                   (encode(CREATED), PREFIX + b"%.6f" % now))
+        cur = db.execute("INSERT OR IGNORE INTO %s (key_str, value_str, expire_time) VALUES (?, ?, ?)" % TABLE,
+                         (encode(key), PREFIX + b"%.6f" % now, expire))
+    if cur.rowcount:
+        print("approved: %s" % show(key))
+    else:
+        print("already known: %s" % show(key))
+
+
+def cmd_forget(db, args):
+    if not args:
+        die("forget what? See --help")
+    if args[0] == "--all":
+        if args[1:] != ["--yes"]:
+            die("forget --all removes every sighting, and each is then reported when next seen "
+                "unless the sensor is learning. Add --yes to confirm.")
+        with db:
+            n = db.execute("DELETE FROM %s WHERE key_str != ?" % TABLE, (encode(CREATED),)).rowcount
+        print("forgot %d entr%s" % (n, "y" if n == 1 else "ies"))
+        return
+    if args[0] == "--host":
+        if len(args) != 2:
+            die("forget --host takes one address")
+        host = address(args[1])
+        keys = [k for k, _, _ in entries(db) if k != CREATED and host in k.split("|")]
+    else:
+        keys = [make_key(args[0], args[1:])]
+    n = 0
+    with db:
+        for key in keys:
+            n += db.execute("DELETE FROM %s WHERE key_str = ?" % TABLE, (encode(key),)).rowcount
+    if args[0] == "--host":
+        for key in keys:
+            print("forgot: %s" % show(key))
+    if n == 0:
+        print("nothing to forget: no such entry")
+    elif args[0] != "--host":
+        print("forgot: %s" % show(keys[0]))
+
+
+def cmd_relearn(db, args):
+    if args:
+        die("relearn takes no arguments")
+    learn = config_days("ZEEK_FIRST_SEEN_LEARN_DAYS", 7)
+    now = time.time()
+    with db:
+        db.execute("INSERT OR REPLACE INTO %s (key_str, value_str, expire_time) VALUES (?, ?, 0.0)" % TABLE,
+                   (encode(CREATED), PREFIX + b"%.6f" % now))
+    if learn == 0:
+        print("the learning period restarted, but ZEEK_FIRST_SEEN_LEARN_DAYS is 0, so new sightings are still reported")
+    else:
+        print("learning again until %s; what is already known is kept, and nothing new is reported before then"
+              % utc(now + learn * 86400))
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0 if argv else 1
+    commands = {"status": lambda db, a: cmd_status(db) if not a else die("status takes no arguments"),
+                "list": cmd_list, "approve": cmd_approve, "forget": cmd_forget, "relearn": cmd_relearn}
+    if argv[0] not in commands:
+        die("unknown command '%s'. See --help" % argv[0])
+    db = open_database()
+    try:
+        commands[argv[0]](db, argv[1:])
+    except sqlite3.Error as exc:
+        die("the database could not be changed: %s" % exc, 2)
+    finally:
+        db.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
