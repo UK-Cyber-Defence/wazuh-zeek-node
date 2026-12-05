@@ -37,6 +37,8 @@ BROKER = "192.168.10.22"                         # MQTT broker
 ENG = "192.168.10.60"                            # workstation issuing commands
 IOT = "192.168.10.70"                            # MQTT client
 ROGUE_DHCP = "192.168.10.99"                     # not in ZEEK_DHCP_SERVERS
+DC = "192.168.10.5"                              # the test adds it to zeek-domain-controllers
+REALM = "CORP.LOCAL"
 
 packets = []
 clock = [1764900000.0]
@@ -131,7 +133,69 @@ def mqtt_string(s):
 
 
 def ber(tag, body):
-    return bytes([tag, len(body)]) + body
+    """A BER/DER element, with the long form of the length where needed."""
+    if len(body) < 0x80:
+        return bytes([tag, len(body)]) + body
+    size = len(body).to_bytes((len(body).bit_length() + 7) // 8, "big")
+    return bytes([tag, 0x80 | len(size)]) + size + body
+
+
+# Kerberos 5 (RFC 4120), built by hand so that the capture does not depend
+# on which Kerberos classes the installed scapy has. Only what Zeek reads is
+# filled in: no message here would be accepted by a KDC.
+def krb_int(n):
+    return ber(0x02, n.to_bytes(n.bit_length() // 8 + 1, "big"))
+
+
+def krb_field(number, value):
+    return ber(0xa0 + number, value)
+
+
+def krb_string(text):
+    return ber(0x1b, text.encode())
+
+
+def krb_name(name_type, *parts):
+    return ber(0x30, krb_field(0, krb_int(name_type)) +
+               krb_field(1, ber(0x30, b"".join(krb_string(p) for p in parts))))
+
+
+KRB_TIME = ber(0x18, b"20370913024805Z")
+
+
+def krb_request(msg_type, client, service, nonce):
+    """An AS-REQ (10) or a TGS-REQ (12) for a service, by a client if given."""
+    body = krb_field(0, ber(0x03, b"\x00\x40\x81\x00\x10"))
+    if client:
+        body += krb_field(1, krb_name(1, client))
+    body += krb_field(2, krb_string(REALM)) + krb_field(3, krb_name(2, *service)) + krb_field(5, KRB_TIME) + \
+        krb_field(7, krb_int(nonce)) + krb_field(8, ber(0x30, krb_int(18) + krb_int(17) + krb_int(23)))
+    return ber(0x60 + msg_type, ber(0x30, krb_field(1, krb_int(5)) + krb_field(2, krb_int(msg_type)) +
+                                    krb_field(4, ber(0x30, body))))
+
+
+def krb_error(code, service):
+    """A KRB-ERROR from the KDC."""
+    return ber(0x7e, ber(0x30, krb_field(0, krb_int(5)) + krb_field(1, krb_int(30)) + krb_field(4, KRB_TIME) +
+                         krb_field(5, krb_int(1234)) + krb_field(6, krb_int(code)) +
+                         krb_field(9, krb_string(REALM)) + krb_field(10, krb_name(2, *service))))
+
+
+def krb_tgs_rep(client, service, etype):
+    """A TGS-REP whose ticket is encrypted with the given type (23 is RC4)."""
+    def encrypted(kind):
+        return ber(0x30, krb_field(0, krb_int(kind)) + krb_field(1, krb_int(2)) + krb_field(2, ber(0x04, b"\x5a" * 64)))
+    ticket = ber(0x61, ber(0x30, krb_field(0, krb_int(5)) + krb_field(1, krb_string(REALM)) +
+                           krb_field(2, krb_name(2, *service)) + krb_field(3, encrypted(etype))))
+    return ber(0x6d, ber(0x30, krb_field(0, krb_int(5)) + krb_field(1, krb_int(13)) + krb_field(3, krb_string(REALM)) +
+                         krb_field(4, krb_name(1, client)) + krb_field(5, ticket) + krb_field(6, encrypted(18))))
+
+
+def kerberos(src, sport, request, reply):
+    """One Kerberos exchange with the domain controller over TCP."""
+    tcp_session(src, sport, DC, 88,
+                client_payloads=[struct.pack(">I", len(request)) + request],
+                server_payloads=[struct.pack(">I", len(reply)) + reply])
 
 
 def dcerpc(ptype, call_id, body):
@@ -303,6 +367,35 @@ def main(out):
     dcerpc_call(CLIENT, 56010, SERVER, "e3514235-4b06-11d1-ab04-00c04fc2dcd2", 4, 3)    # drsuapi DRSGetNCChanges
     dcerpc_call(CLIENT, 56011, SERVER, "338cd001-2244-31f1-aaaa-900038001003", 1, 0x14)  # winreg BaseRegSaveKey
     dcerpc_call(CLIENT, 56012, SERVER, "c681d488-d850-11d0-8c52-00c04fd90f7e", 1, 0)     # efsrpc EfsRpcOpenFileRaw
+
+    # --- RPC: remote execution (a service, a scheduled task, WMI), coerced
+    # --- authentication (ShadowCoerce, and PrinterBug against the domain
+    # --- controller) and a printer driver installed remotely (PrintNightmare).
+    dcerpc_call(CLIENT, 56013, SERVER, "367abb81-9844-35f1-ad32-98f038001003", 2, 0x0c)  # svcctl CreateServiceW
+    dcerpc_call(CLIENT, 56014, SERVER, "86d35949-83c9-4044-b424-db363231fd0c", 1, 1)     # SchRpcRegisterTask
+    dcerpc_call(CLIENT, 56015, SERVER, "9556dc99-828c-11cf-a37e-00aa003240c7", 0, 0x18)  # IWbemServices ExecMethod
+    dcerpc_call(CLIENT, 56016, SERVER, "a8e0653c-2744-4389-a61d-7373df8b2292", 1, 8)     # FSRVP IsPathSupported
+    dcerpc_call(CLIENT, 56017, DC, "12345678-1234-abcd-ef00-0123456789ab", 1, 0x41)      # spoolss ...ChangeNotificationEx
+    dcerpc_call(CLIENT, 56018, SERVER, "12345678-1234-abcd-ef00-0123456789ab", 1, 0x59)  # spoolss RpcAddPrinterDriverEx
+
+    # --- Zerologon: a burst of Netlogon authentications against the
+    # --- domain controller from one host.
+    for i in range(24):
+        dcerpc_call(CLIENT, 56100 + i, DC, "12345678-1234-abcd-ef00-01234567cffb", 1, 0x1a)  # NetrServerAuthenticate3
+
+    # --- Kerberos against the domain controller: a password sprayed over
+    # --- real accounts (pre-authentication fails), account names guessed
+    # --- (unknown principals), a sign-in to a locked-out account, and
+    # --- Kerberoasting (service tickets asked for with RC4 encryption).
+    krbtgt = ("krbtgt", REALM)
+    for i in range(24):
+        kerberos(CLIENT, 56200 + i, krb_request(10, f"user{i:02d}", krbtgt, 1000 + i), krb_error(24, krbtgt))
+    for i in range(24):
+        kerberos(CLIENT, 56300 + i, krb_request(10, f"guess{i:02d}", krbtgt, 2000 + i), krb_error(6, krbtgt))
+    kerberos(CLIENT, 56400, krb_request(10, "j.leaver", krbtgt, 3000), krb_error(18, krbtgt))
+    for i in range(12):
+        spn = ("MSSQLSvc", f"sql{i:02d}.corp.local:1433")
+        kerberos(CLIENT, 56500 + i, krb_request(12, None, spn, 4000 + i), krb_tgs_rep("svc_scan", spn, 23))
 
     # --- HTTP: vulnerability scanners from the internet and from inside,
     # --- certutil fetching a tool, and an executable named as a PDF.

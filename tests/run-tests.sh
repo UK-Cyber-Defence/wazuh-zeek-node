@@ -91,6 +91,9 @@ mkdir -p /run/lock
 printf 'analysisd.rlimit_nofile=16384\nremoted.rlimit_nofile=16384\nwazuh_db.rlimit_nofile=16384\n' >> /var/ossec/etc/local_internal_options.conf
 "${repo}/tools/declare-lists.sh" --no-restart lists seed-lists >/dev/null
 "${repo}/deploy.sh" --no-restart --allow-dirty >/dev/null
+# The test capture's domain controller (tests/gen-test-pcap.py), for the
+# rules that depend on which hosts are domain controllers.
+printf '192.168.10.5:test domain controller\n' >> /var/ossec/etc/lists/zeek-domain-controllers
 sed -i '0,/<use_password>no<\/use_password>/s//<use_password>yes<\/use_password>/' /var/ossec/etc/ossec.conf
 printf '%s\n' "$2" > /var/ossec/etc/authd.pass
 chown root:wazuh /var/ossec/etc/authd.pass; chmod 0640 /var/ossec/etc/authd.pass
@@ -189,8 +192,19 @@ EXPECTED=(
     150074 "cryptocurrency mining pool sign-in"
     150094 "RDP password guessing"
     150110 "DCSync from a host that is not a domain controller"
+    150111 "service created over RPC"
+    150112 "scheduled task registered over RPC"
     150113 "registry hive saved over remote registry"
+    150114 "WMI method executed remotely"
+    150121 "Kerberoasting: RC4 service tickets"
+    150123 "Kerberos password guessing or spraying"
+    150125 "Kerberos account name guessing"
+    150126 "Kerberos sign-in to a locked-out account"
     150130 "coerced authentication (PetitPotam)"
+    150131 "coerced authentication (ShadowCoerce)"
+    150132 "coerced authentication of a domain controller (PrinterBug)"
+    150133 "printer driver installed over RPC (PrintNightmare)"
+    150135 "Zerologon: burst of Netlogon authentications"
     150136 "LDAP password in clear"
     150137 "SMB version 1 accepted"
     150138 "rogue DHCP server"
