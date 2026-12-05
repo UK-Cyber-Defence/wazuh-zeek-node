@@ -125,6 +125,7 @@ ZEEK_CLIENT=TEST
 ZEEK_INTEL_SYNC=no
 ZEEK_SHIP_REJECTED=yes
 ZEEK_ICS=${ICS_PARSERS}
+ZEEK_DHCP_SERVERS=192.168.10.1
 WAZUH_MANAGER=127.0.0.1
 WAZUH_AGENT_GROUPS=default
 EOF
@@ -138,6 +139,21 @@ done
 compose exec -T wazuh-agent grep -q "^status='connected'" /var/ossec/var/run/wazuh-agentd.state ||
     { compose logs --tail 50 >&2; log "FAIL: the agent did not connect"; exit 1; }
 log "agent connected"
+
+# On first contact the manager sends the agent its group's shared
+# configuration and the agent reloads its daemons. The log collector can
+# miss records written during that reload, so wait for it to finish.
+for _ in $(seq 1 24); do
+    compose exec -T wazuh-agent grep -q "reloading due to shared configuration changes" /var/ossec/logs/ossec.log 2>/dev/null && break
+    sleep 5
+done
+for _ in $(seq 1 30); do
+    sleep 5
+    compose exec -T wazuh-agent /var/ossec/bin/wazuh-control status 2>/dev/null | grep -q 'wazuh-logcollector is running' &&
+        compose exec -T wazuh-agent grep -q "^status='connected'" /var/ossec/var/run/wazuh-agentd.state && break
+done
+sleep 10
+log "agent settled after its shared configuration"
 
 for _ in $(seq 1 60); do
     compose exec -T zeek /opt/zeek-node/bin/zeek-node-health --status >/dev/null 2>&1 && break
@@ -173,8 +189,30 @@ EXPECTED=(
     150085 "cleartext FTP login"
     150088 "default SNMP community"
     150090 "RDP session"
-    150200 "ICS: Modbus from an internet host"
-    150213 "ICS: Modbus write from a host that is not an approved ICS host"
+    150005 "SSH to the internet on port 443 (tunnel)"
+    150026 "web attack tool from the internet"
+    150027 "web attack tool from an internal host"
+    150028 "certutil download"
+    150044 "executable disguised as a PDF"
+    150071 "remote access tool (AnyDesk)"
+    150072 "tunnelling service (ngrok)"
+    150073 "file-sharing site (MEGA)"
+    150074 "cryptocurrency mining pool sign-in"
+    150094 "RDP password guessing"
+    150110 "DCSync from a host that is not a domain controller"
+    150113 "registry hive saved over remote registry"
+    150130 "coerced authentication (PetitPotam)"
+    150136 "LDAP password in clear"
+    150137 "SMB version 1 accepted"
+    150138 "rogue DHCP server"
+    150200 "ICS: Modbus write from the internet"
+    150201 "ICS: Modbus write to the internet"
+    150208 "ICS: device identification by an unapproved host"
+    150213 "ICS: Modbus write by an unapproved host"
+    150218 "ICS: DNP3 direct operate by an unapproved host"
+    150223 "ICS: Modbus listen-only and DNP3 cold restart by an unapproved host"
+    150242 "ICS: MQTT broker refused a sign-in"
+    150255 "ICS: DNP3 outstation reports a restart"
 )
 # Zeek raises the scan and tunnelling notices when its 5-minute counting
 # interval ends, so wait up to 8 minutes for every expected alert.

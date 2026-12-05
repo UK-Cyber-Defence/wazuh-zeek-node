@@ -6,7 +6,7 @@ export {
 	## Name of this sensor. It is added to every log record as ``_sensor``.
 	const sensor_name = gethostname() &redef;
 
-	## Client short code (for example ``BAKTIL``). When set it is added to
+	## Client short code (for example ``CUST``). When set it is added to
 	## every log record as ``_client``.
 	const client = "" &redef;
 

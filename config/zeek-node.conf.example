@@ -33,7 +33,7 @@ ZEEK_LOCAL_ZONES=
 # Defaults to the host name. Letters, digits, dot, dash, underscore.
 ZEEK_SENSOR_NAME=
 
-# Client short code as stored in Pulse (for example BAKTIL). Added to every
+# Client short code as stored in Pulse (for example CUST). Added to every
 # log record as _client and used for the default agent group Linux_<code>.
 ZEEK_CLIENT=
 
@@ -58,6 +58,15 @@ ZEEK_SHIP_REJECTED=no
 # Sources never reported as scanners, such as authorised vulnerability
 # scanners. Comma-separated CIDRs.
 ZEEK_SCAN_IGNORE=
+
+# Remote access tools, tunnelling services and file-sharing sites the client
+# uses legitimately, by domain (for example teamviewer.com,splashtop.com).
+# Every name below a listed domain is ignored. Comma-separated.
+ZEEK_ALLOWED_SERVICE_DOMAINS=
+
+# The network's DHCP servers, comma-separated addresses. When set, any
+# other host answering DHCP requests is reported as a rogue DHCP server.
+ZEEK_DHCP_SERVERS=
 
 # Refresh Zeek's threat intelligence daily from the UK Cyber Defence lists.
 # Needs HTTPS access to the URL below. Set to "no" on an isolated sensor.
@@ -105,9 +114,9 @@ WAZUH_AGENT_GROUPS=
 
 # Zeek logs forwarded to Wazuh, space-separated. The default suits most
 # sensors; see README.md for what each adds and costs. Optional extras:
-# conn files x509 smb_files kerberos ntlm dce_rpc dhcp weird known_hosts
-# known_services
-WAZUH_LOGS=notice intel conn_wazuh files_wazuh ics_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter
+# conn files x509 smb_files kerberos ntlm dce_rpc modbus dnp3 mqtt_connect
+# ldap dhcp weird known_hosts known_services
+WAZUH_LOGS=notice intel conn_wazuh files_wazuh ics_wazuh kerberos_wazuh ntlm_wazuh dce_rpc_wazuh smb_files_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter
 
 # Events per second the agent may send (at most 1000). Events above this
 # are queued (up to 100,000) and then dropped; see README.md on sizing.
