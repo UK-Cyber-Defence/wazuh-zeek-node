@@ -20,12 +20,21 @@
 ##! For ``first_seen_learning`` (ZEEK_FIRST_SEEN_LEARN_DAYS) after the
 ##! database is created, sightings are recorded without notices, so the
 ##! sensor learns the plant's normal traffic before it reports changes.
-##! Deleting the database starts learning again.
+##! A sighting not repeated for ``first_seen_forget``
+##! (ZEEK_FIRST_SEEN_FORGET_DAYS) is forgotten, so a device or operation
+##! that returns after a long absence is reported again.
 ##!
-##! Each sighting is looked up in the database once a day at most per Zeek
-##! process; the database is written only when something is new. Cluster
-##! workers share the database, and SQLite decides which of them saw a
-##! thing first, so each is reported once.
+##! The database is managed with the node's first-seen command, which lists
+##! what is known, approves a planned change before it happens, forgets
+##! entries and restarts the learning period. Its changes take effect
+##! within ``first_seen_recheck``, with no restart.
+##!
+##! Each sighting is looked up in the database (a read) at most once per
+##! ``first_seen_recheck`` per Zeek process. The database is written when
+##! something is new, and about every sixth of ``first_seen_forget`` to
+##! renew a sighting that is still being seen. Cluster workers share the
+##! database, and SQLite decides which of them saw a thing first, so each
+##! is reported once.
 
 @load base/frameworks/notice
 @load base/frameworks/storage
@@ -54,6 +63,14 @@ export {
 	## this long. Zero reports from the start.
 	const first_seen_learning = 7 days &redef;
 
+	## A sighting not seen again for about this long is forgotten, and
+	## reported as new if it returns. Zero never forgets.
+	const first_seen_forget = 180 days &redef;
+
+	## How long a Zeek process trusts its last look at the database. Changes
+	## made with the first-seen command take effect within this time.
+	const first_seen_recheck = 1 hr &redef;
+
 	## The database. Its directory must exist and be writable by Zeek.
 	const first_seen_db = "/var/lib/zeek-node/state/first-seen.sqlite" &redef;
 
@@ -65,10 +82,8 @@ export {
 
 global fs_backend: opaque of Storage::BackendHandle;
 global fs_ready = F;
-global fs_learning_until: time = double_to_time(0.0);
-
-# Keys already looked up by this process today.
-global fs_cache: set[string] &create_expire=1 day;
+# Keys looked up by this process within the last ``first_seen_recheck``.
+global fs_cache: set[string] &create_expire=first_seen_recheck;
 
 function fs_open(): bool
 	{
@@ -88,32 +103,26 @@ function fs_open(): bool
 	return T;
 	}
 
-# The learning period runs from the first sighting ever recorded in the
-# database, whichever process recorded it, so it survives restarts. It is
-# set at the first sighting rather than at start-up so that it uses
+# Is the sensor still learning? The learning period runs from the first
+# sighting ever recorded in the database ("meta|created"), whichever process
+# recorded it, so it survives restarts; the first-seen command restarts it
+# by rewriting that entry. It is read here, at each new sighting, rather
+# than once at start-up, so that such a change is seen, and so that it uses
 # packet time, which is also right when Zeek reads a capture file.
-function fs_learning_start(): bool
+function fs_learning(now: time): bool
 	{
-	local now = network_time();
-	local put = Storage::Sync::put(fs_backend, Storage::PutArgs($key="meta|created", $value=now, $overwrite=F));
 	local created = now;
+	local got = Storage::Sync::get(fs_backend, "meta|created");
 
-	if ( put$code == Storage::KEY_EXISTS )
-		{
-		local got = Storage::Sync::get(fs_backend, "meta|created");
-		if ( got$code == Storage::SUCCESS )
-			created = got$value as time;
-		}
-	else if ( put$code != Storage::SUCCESS )
-		{
-		Reporter::warning(fmt("UKCD first-seen: cannot write to %s (%s); first sightings are not reported",
-		                      first_seen_db, put$error_str));
-		fs_ready = F;
-		return F;
-		}
+	if ( got$code == Storage::SUCCESS )
+		created = got$value as time;
+	else
+		Storage::Sync::put(fs_backend, Storage::PutArgs($key="meta|created", $value=now, $overwrite=F));
 
-	fs_learning_until = created + first_seen_learning;
-	return T;
+	# Each worker reads the packet clock of its own traffic, which can lag
+	# a little behind the worker that created the database. With no
+	# learning period there is nothing to compare.
+	return first_seen_learning > 0 secs && now < created + first_seen_learning;
 	}
 
 event zeek_init()
@@ -134,13 +143,27 @@ function fs_sighting(key: string, n: Notice::Info)
 	if ( ! fs_ready || key in fs_cache )
 		return;
 
-	if ( fs_learning_until == double_to_time(0.0) && ! fs_learning_start() )
-		return;
-
 	add fs_cache[key];
 
-	local put = Storage::Sync::put(fs_backend,
-	                               Storage::PutArgs($key=key, $value=network_time(), $overwrite=F));
+	local now = network_time();
+	local got = Storage::Sync::get(fs_backend, key);
+
+	if ( got$code == Storage::SUCCESS )
+		{
+		# Known. Renew it when a sixth of its life has passed, so that
+		# what is still being seen is never forgotten.
+		if ( first_seen_forget > 0 secs && now - (got$value as time) > first_seen_forget / 6.0 )
+			Storage::Sync::put(fs_backend, Storage::PutArgs($key=key, $value=now, $overwrite=T,
+			                                                $expire_time=first_seen_forget));
+		return;
+		}
+
+	# The learning period must be settled before the sighting is recorded.
+	local learning = fs_learning(now);
+
+	# Without overwrite, only the first process to record it succeeds.
+	local put = Storage::Sync::put(fs_backend, Storage::PutArgs($key=key, $value=now, $overwrite=F,
+	                                                            $expire_time=first_seen_forget));
 
 	if ( put$code == Storage::KEY_EXISTS )
 		return;
@@ -151,13 +174,8 @@ function fs_sighting(key: string, n: Notice::Info)
 		return;
 		}
 
-	# Each worker reads the packet clock of its own traffic, which can lag
-	# a little behind the worker that created the database. With no
-	# learning period there is nothing to compare.
-	if ( first_seen_learning > 0 secs && network_time() < fs_learning_until )
-		return;
-
-	NOTICE(n);
+	if ( ! learning )
+		NOTICE(n);
 	}
 
 function in_ot_nets(a: addr): subnet

@@ -73,9 +73,14 @@ ZEEK_DHCP_SERVERS=
 # talk over an industrial service, and the first time a host sends a
 # device a write, control, state, program or configuration operation.
 # For the first ZEEK_FIRST_SEEN_LEARN_DAYS days after the database is
-# created the sensor learns silently. Delete the database to relearn.
+# created the sensor learns silently. A sighting not repeated for about
+# ZEEK_FIRST_SEEN_FORGET_DAYS days is forgotten, and reported if it
+# returns (0 never forgets). Manage the database with
+# /opt/zeek-node/bin/zeek-node-first-seen (status, list, approve, forget,
+# relearn).
 ZEEK_FIRST_SEEN=yes
 ZEEK_FIRST_SEEN_LEARN_DAYS=7
+ZEEK_FIRST_SEEN_FORGET_DAYS=180
 
 # Plant networks (comma-separated CIDRs) in which every new device is
 # reported. Leave empty on office networks, where new devices are routine.

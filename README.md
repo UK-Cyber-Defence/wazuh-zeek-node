@@ -107,6 +107,7 @@ Both deployments read the same keys: on bare metal from `/etc/zeek-node/zeek-nod
 | `ZEEK_DHCP_SERVERS` | | The network's DHCP servers. When set, any other host answering DHCP is reported. |
 | `ZEEK_FIRST_SEEN` | `yes` | Report first sightings on industrial networks (see [First sightings](#first-sightings)). |
 | `ZEEK_FIRST_SEEN_LEARN_DAYS` | `7` | Days after the first-seen database is created during which the node learns silently. `0` reports from the start. |
+| `ZEEK_FIRST_SEEN_FORGET_DAYS` | `180` | A sighting not repeated for about this many days is forgotten, and reported if it returns. `0` never forgets. |
 | `ZEEK_OT_NETS` | | Plant networks in which every new device is reported. Leave empty on office networks. |
 | `ZEEK_INTEL_SYNC` | `yes` | Refresh the intel files daily. |
 | `ZEEK_INTEL_BASE_URL` | the public ruleset's `lists/` | Where the indicator lists come from. |
@@ -236,7 +237,21 @@ A plant network changes rarely: the same masters poll the same controllers with 
 | `UKCD::New_ICS_Peer` | 150140 | Two hosts talk over an industrial service (an industrial port, or Modbus or DNP3 on any port) for the first time. |
 | `UKCD::New_ICS_Operation` | 150141, 150142 | A host sends a device a write, control, state, program or configuration operation it has not sent that device before; level 10 for a first stop, restart or program transfer. |
 
-For `ZEEK_FIRST_SEEN_LEARN_DAYS` (seven) after the database is created, sightings are recorded silently while the node learns the plant's normal traffic. Install the node at least that long before relying on these alerts, and delete the database to learn again after a planned change to the plant. Each sighting is looked up at most once a day per Zeek process, and the database is written only when something is new; cluster workers share it, and SQLite decides which of them saw a thing first, so each is reported once.
+For `ZEEK_FIRST_SEEN_LEARN_DAYS` (seven) after the database is created, sightings are recorded silently while the node learns the plant's normal traffic. Install the node at least that long before relying on these alerts. A sighting that is not repeated for about `ZEEK_FIRST_SEEN_FORGET_DAYS` (180) is forgotten, so a device or an operation that returns after a long absence is reported again. Each sighting is looked up, with a read, at most once an hour per Zeek process; the database is written when something is new and about once a month to renew what is still being seen. Cluster workers share it, and SQLite decides which of them saw a thing first, so each is reported once.
+
+The database is managed with `zeek-node-first-seen`, while Zeek runs:
+
+```sh
+/opt/zeek-node/bin/zeek-node-first-seen status                                   # when learning ends, what is known
+/opt/zeek-node/bin/zeek-node-first-seen list                                     # every entry, in the form approve and forget take
+/opt/zeek-node/bin/zeek-node-first-seen approve device 10.20.30.77               # a new HMI, before it is plugged in
+/opt/zeek-node/bin/zeek-node-first-seen approve peer 502/tcp 10.20.30.77 10.20.30.10
+/opt/zeek-node/bin/zeek-node-first-seen approve op modbus 10.20.30.77 10.20.30.10 WRITE_SINGLE_REGISTER
+/opt/zeek-node/bin/zeek-node-first-seen forget --host 10.20.30.77                # report everything about this host again
+/opt/zeek-node/bin/zeek-node-first-seen relearn                                  # learn silently again from now, keeping what is known
+```
+
+`approve` records a planned change before it happens, so that it is not reported; `forget` removes entries, so that they are reported if seen again; `relearn` restarts the learning period after a larger change to the plant. Zeek looks at the database again within the hour, so none of these needs a restart. The protocol and operation names are those in `ics_wazuh.log` (`ics_protocol`, `ics_operation`), and `list` prints every entry in the form the other commands take. With Docker, run it in the Zeek container: `docker compose exec zeek /opt/zeek-node/bin/zeek-node-first-seen status`. On bare metal, run it with `sudo`.
 
 Industrial ports (Modbus, S7, DNP3, EtherNet/IP, BACnet, IEC 60870-5-104, OPC UA, Niagara Fox, CODESYS, Omron FINS, GE SRTP, PROFINET, HART-IP, MELSEC and others) are also checked at connection level, so an internet host reaching one, or an internal host using one towards the internet, raises 150000 or 150001 whether or not Zeek parses the protocol. With `ZEEK_ICS=yes` the parsers also report what was done on the protocols they decode.
 
