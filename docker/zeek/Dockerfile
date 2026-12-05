@@ -67,10 +67,20 @@ RUN --mount=type=secret,id=build_ca,required=false \
         "zeek-${ZEEK_SERIES}-spicy-dev${ver}" "zeek-${ZEEK_SERIES}-zkg${ver}" \
         cmake make g++ git libpcap-dev libssl-dev zlib1g-dev python3; \
     /opt/zeek-node/bin/zeek-node-ics-install; \
+    rm -f /tmp/build_ca.pem
+# zkg links some plugins' scripts into its clone of their source, which
+# stays behind in this stage: replace each such link with what it points at.
+# Relative links inside a plugin (such as spicy-modules -> .) are kept.
+RUN set -eux; \
+    [[ -s /opt/zeek-node/ics-installed ]] || exit 0; \
     cp -a /opt/zeek/lib/zeek/plugins/packages /out/plugins/; \
     cp -a /opt/zeek/share/zeek/site/packages /out/site/; \
     cp -a /opt/zeek-node/ics-installed /out/node/; \
-    rm -f /tmp/build_ca.pem
+    find /out -type l -lname '/opt/zeek/var/*' -print0 | \
+        while IFS= read -r -d '' link; do \
+            target="$(readlink -f "${link}")"; rm -- "${link}"; cp -a -- "${target}" "${link}"; \
+        done; \
+    ! find /out -type l -lname '/*' | grep -q .
 
 # --------------------------------------------------------------- image ----
 FROM ${UBUNTU_IMAGE}
