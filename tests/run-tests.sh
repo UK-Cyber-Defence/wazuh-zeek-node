@@ -240,5 +240,19 @@ sys.exit(1)' "${OUT}/alerts.json"; then
     printf '  FAIL bulk blog rules (132701/132703/132706/132707) raised stored alerts\n'; fail=1
 fi
 
+# On failure, show what Zeek wrote and what the agent reported, so a
+# failure in CI can be traced to the stage that lost the record.
+diagnose() {
+    log "diagnostics: notices Zeek wrote, by type"
+    compose exec -T zeek sh -c 'grep -ho "\"note\":\"[^\"]*\"" /opt/zeek/logs/current/notice.log | sort | uniq -c' >&2 || true
+    log "diagnostics: dhcp.log"
+    compose exec -T zeek sh -c 'tail -n 5 /opt/zeek/logs/current/dhcp.log 2>/dev/null || echo "(no dhcp.log)"' >&2 || true
+    log "diagnostics: Zeek reporter.log"
+    compose exec -T zeek sh -c 'tail -n 10 /opt/zeek/logs/current/reporter.log 2>/dev/null' >&2 || true
+    log "diagnostics: agent warnings and errors"
+    compose exec -T wazuh-agent sh -c 'grep -E "WARNING|ERROR|queue is full" /var/ossec/logs/ossec.log | tail -n 15' >&2 || true
+}
+(( fail == 0 )) || diagnose
+
 if (( fail == 0 )); then log "all checks passed"; else log "some checks FAILED; alerts are in ${OUT}/alerts.json"; fi
 exit "${fail}"
