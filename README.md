@@ -1,4 +1,25 @@
-# Wazuh Zeek Node — UK Cyber Defence
+<a href="https://cyber-defence.io"><picture><source media="(prefers-color-scheme: dark)" srcset="images/logo-dark.svg"><img src="images/logo-light.svg" alt="UK Cyber Defence" align="right" width="100" height="100"></picture></a>
+
+# Wazuh Zeek Node — UK Cyber Defence [![UK Cyber Defence][brand-shield]][site-url]
+> A Zeek network sensor that turns mirrored traffic into Wazuh alerts, on a server or in Docker.
+
+[![CI][ci-shield]][ci-url]
+[![Stars][stars-shield]][stars-url]
+[![Forks][forks-shield]][forks-url]
+[![Licence][license-shield]][license-url]
+[![Last commit][commit-shield]][commit-url]
+[![Zeek 9.0 LTS][zeek-shield]][zeek-url]
+[![Wazuh 4.14][wazuh-shield]][wazuh-url]
+[![Ubuntu 26.04 LTS][ubuntu-shield]][ubuntu-url]
+[![Docker][docker-shield]][docker-url]
+[![Community][matrix-shield]][matrix-url]
+[![Visit us][site-shield]][site-url]
+
+<p align="center">
+  <a href="https://cyber-defence.io"><strong>UK Cyber Defence »</strong></a>
+  <br />
+  <a href="https://docs.zeek.org/">Zeek Docs</a> · <a href="https://documentation.wazuh.com/4.14/">Wazuh Docs</a> · <a href="https://github.com/UK-Cyber-Defence/wazuh">Wazuh Rules</a> · <a href="https://github.com/UK-Cyber-Defence/wazuh-zeek-pinode">Raspberry Pi Edition</a> · <a href="https://github.com/UK-Cyber-Defence/wazuh-zeek-node/issues">Report an issue</a>
+</p>
 
 A network sensor that watches traffic with [Zeek](https://zeek.org/) and reports what it finds to UK Cyber Defence's Wazuh managers. It runs on Ubuntu 26.04 LTS, either installed directly on a server or as two Docker containers, and pairs with the Zeek rules in the public ruleset, [UK-Cyber-Defence/wazuh](https://github.com/UK-Cyber-Defence/wazuh) (`rules/132700-zeek.xml` and `rules/150000-zeek_sensor.xml`).
 
@@ -228,3 +249,28 @@ MIT, copyright 2026 UK Cyber Defence Ltd; see [LICENSE](LICENSE). Zeek is distri
 ## Author
 
 **Peter Bassill** — [UK Cyber Defence](https://cyber-defence.io) ([peter@cyber-defence.io](mailto:peter@cyber-defence.io))
+
+<!-- Badges -->
+[brand-shield]: https://img.shields.io/badge/UK%20Cyber%20Defence-Detect%20%C2%B7%20Defend%20%C2%B7%20Disrupt-39b7c4
+[site-shield]: https://img.shields.io/badge/Visit%20us-cyber--defence.io-39b7c4
+[site-url]: https://cyber-defence.io
+[stars-shield]: https://img.shields.io/github/stars/UK-Cyber-Defence/wazuh-zeek-node
+[stars-url]: https://github.com/UK-Cyber-Defence/wazuh-zeek-node/stargazers
+[forks-shield]: https://img.shields.io/github/forks/UK-Cyber-Defence/wazuh-zeek-node
+[forks-url]: https://github.com/UK-Cyber-Defence/wazuh-zeek-node/network/members
+[license-shield]: https://img.shields.io/github/license/UK-Cyber-Defence/wazuh-zeek-node
+[license-url]: https://github.com/UK-Cyber-Defence/wazuh-zeek-node/blob/main/LICENSE
+[commit-shield]: https://img.shields.io/github/last-commit/UK-Cyber-Defence/wazuh-zeek-node
+[commit-url]: https://github.com/UK-Cyber-Defence/wazuh-zeek-node/commits/main
+[wazuh-shield]: https://img.shields.io/badge/Wazuh-4.14-3595F9
+[wazuh-url]: https://documentation.wazuh.com/4.14/
+[matrix-shield]: https://img.shields.io/badge/Community-%23community%3Acomms.cyber--defence.io-000000?logo=matrix&logoColor=white
+[matrix-url]: https://matrix.to/#/#community:comms.cyber-defence.io
+[ci-shield]: https://github.com/UK-Cyber-Defence/wazuh-zeek-node/actions/workflows/ci.yml/badge.svg?branch=main
+[ci-url]: https://github.com/UK-Cyber-Defence/wazuh-zeek-node/actions/workflows/ci.yml
+[zeek-shield]: https://img.shields.io/badge/Zeek-9.0%20LTS-00447C
+[zeek-url]: https://zeek.org/
+[ubuntu-shield]: https://img.shields.io/badge/Ubuntu-26.04%20LTS-E95420?logo=ubuntu&logoColor=white
+[ubuntu-url]: https://ubuntu.com/server
+[docker-shield]: https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white
+[docker-url]: https://github.com/UK-Cyber-Defence/wazuh-zeek-node#running-in-docker

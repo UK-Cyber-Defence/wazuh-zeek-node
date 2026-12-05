@@ -43,7 +43,7 @@ RULES_REPO="$(cd -- "${RULES_REPO}" && pwd -P)"
 log() { printf '%s [run-tests] %s\n' "$(date -u '+%H:%M:%SZ')" "$*" >&2; }
 compose() { docker compose -p zeek-node-test -f "${ROOT}/compose.yaml" -f "${ROOT}/tests/compose.test.yaml" "$@"; }
 
-# shellcheck disable=SC2317  # called by the EXIT trap
+# shellcheck disable=SC2317,SC2329  # called by the EXIT trap
 cleanup() {
     (( KEEP )) && { log "--keep: leaving the test containers, volumes and veth pair"; return; }
     compose down -v >/dev/null 2>&1 || true
