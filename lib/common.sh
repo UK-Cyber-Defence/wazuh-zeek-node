@@ -33,6 +33,8 @@ declare -A CONFIG_DEFAULTS=(
     [ZEEK_NIC_TUNING]="yes"
     [ZEEK_SHIP_REJECTED]="no"
     [ZEEK_SCAN_IGNORE]=""
+    [ZEEK_ALLOWED_SERVICE_DOMAINS]=""
+    [ZEEK_DHCP_SERVERS]=""
     [ZEEK_INTEL_SYNC]="yes"
     [ZEEK_INTEL_BASE_URL]="https://raw.githubusercontent.com/UK-Cyber-Defence/wazuh/main/lists"
     [ZEEK_ICS]="no"
@@ -45,13 +47,13 @@ declare -A CONFIG_DEFAULTS=(
     [WAZUH_MANAGER_CA_FILE]=""
     [WAZUH_AGENT_NAME]=""
     [WAZUH_AGENT_GROUPS]=""
-    [WAZUH_LOGS]="notice intel conn_wazuh files_wazuh ics_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter"
+    [WAZUH_LOGS]="notice intel conn_wazuh files_wazuh ics_wazuh kerberos_wazuh ntlm_wazuh dce_rpc_wazuh smb_files_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter"
     [WAZUH_EPS]="500"
     [WAZUH_HOST_MONITORING]="yes"
 )
 
 # Zeek logs the agent may ship (WAZUH_LOGS must be a subset).
-readonly SHIPPABLE_LOGS="notice intel conn conn_wazuh files files_wazuh ics_wazuh dns http ssl x509 ssh ftp snmp rdp software smb_mapping smb_files kerberos ntlm dce_rpc dhcp weird capture_loss reporter known_hosts known_services"
+readonly SHIPPABLE_LOGS="notice intel conn conn_wazuh files files_wazuh ics_wazuh dns http ssl x509 ssh ftp snmp rdp software smb_mapping smb_files smb_files_wazuh kerberos kerberos_wazuh ntlm ntlm_wazuh dce_rpc dce_rpc_wazuh modbus dnp3 mqtt_connect ldap dhcp weird capture_loss reporter known_hosts known_services"
 
 # Intel lists converted by zeek-node-intel-sync (see lib/intel-lists.conf).
 readonly INTEL_LISTS_FILE="${NODE_PREFIX}/lib/intel-lists.conf"
@@ -166,7 +168,18 @@ valid_yes_no()  { _re_check "$1" "$2" '^(yes|no)$' "use yes or no"; }
 valid_uint()    { _re_check "$1" "$2" '^[1-9][0-9]{0,8}$' "use a whole number"; }
 valid_port()    { valid_uint "$1" "$2"; (( $2 <= 65535 )) || die "invalid ${1} '${2}': port out of range"; }
 valid_host()    { _re_check "$1" "$2" '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$|^[0-9A-Fa-f:]+$' "use a host name or address"; }
+valid_domain()  { _re_check "$1" "$2" '^[A-Za-z0-9]([A-Za-z0-9-]{0,62}\.)+[A-Za-z0-9-]{1,63}$' "use a domain name such as teamviewer.com"; }
 valid_name()    { _re_check "$1" "$2" '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$' "letters, digits, dot, dash and underscore only"; }
+
+valid_addr() {  # $1 = key, $2 = value: one IPv4 or IPv6 address
+    local v=$2
+    if [[ "${v}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+        local o
+        for o in 1 2 3 4; do (( BASH_REMATCH[o] <= 255 )) || die "invalid ${1} '${v}'"; done
+    elif [[ ! "${v}" =~ ^[0-9A-Fa-f:]*:[0-9A-Fa-f:]*$ ]]; then
+        die "invalid ${1} '${v}': use IP addresses such as 10.0.0.1"
+    fi
+}
 
 valid_cidr() {  # $1 = key, $2 = value
     local v=$2
@@ -199,6 +212,11 @@ validate_zeek_config() {
 
     split_list "${CFG[ZEEK_SCAN_IGNORE]}" items
     for i in "${items[@]}"; do valid_cidr ZEEK_SCAN_IGNORE "${i}"; done
+
+    split_list "${CFG[ZEEK_ALLOWED_SERVICE_DOMAINS]}" items
+    for i in "${items[@]}"; do valid_domain ZEEK_ALLOWED_SERVICE_DOMAINS "${i}"; done
+    split_list "${CFG[ZEEK_DHCP_SERVERS]}" items
+    for i in "${items[@]}"; do valid_addr ZEEK_DHCP_SERVERS "${i}"; done
 
     split_list "${CFG[ZEEK_LOCAL_ZONES]}" items
     for i in "${items[@]}"; do

@@ -53,7 +53,7 @@ The node captures from a SPAN port or network TAP with Zeek 9.0 (the current lon
                                              ▼
                                          Wazuh agent  ── TLS 1514/tcp ──►  HAProxy ──► Wazuh managers
                                          (selected logs)                                 │ rules 132700-132733,
-                                                                                         │ 150000-150121, 150200-150256
+                                                                                         │ 150000-150138, 150200-150256
                                                                                          ▼
                                                                                    Graylog ──► Pulse
 ```
@@ -63,7 +63,10 @@ Zeek runs as an unprivileged `zeek` user that holds only the two capabilities pa
 | Script | What it does |
 |---|---|
 | `log-extensions.zeek` | Adds `_path`, `_sensor` and `_client` to every record. |
-| `wazuh-logs.zeek` | Writes two extra, filtered logs for Wazuh: `conn_wazuh.log` holds only connections worth an alert, each with a `ukcd_reason` (`inbound_admin_service`, `outbound_risky_service`, `large_upload`, `long_connection`, `cleartext_service`, and `rejected` if enabled); `files_wazuh.log` holds only executables, scripts, installers and disk images. The full `conn.log` and `files.log` stay on the sensor. |
+| `wazuh-logs.zeek` | Writes filtered logs for Wazuh. `conn_wazuh.log` holds only connections worth an alert, each with a `ukcd_reason` (`inbound_admin_service` for administrative and industrial services reached from the internet, `outbound_risky_service` for those used towards it, `outbound_tunnel_service` for SSH on another port, SOCKS or IRC to the internet, `large_upload`, `long_connection`, `cleartext_service`, and `rejected` if enabled); `files_wazuh.log` holds only executables, scripts, installers and disk images; `kerberos_wazuh.log`, `ntlm_wazuh.log`, `dce_rpc_wazuh.log` and `smb_files_wazuh.log` hold only the Kerberos, NTLM, RPC and administrative-share records the Windows rules use. The full logs stay on the sensor. |
+| `services.zeek` | Raises `UKCD::Remote_Access_Tool`, `UKCD::Tunnel_Service` and `UKCD::File_Sharing_Service` when a host looks up or connects to one of about 90 domains of remote access tools, tunnelling services and anonymous file-sharing sites, once per host and service per day. |
+| `protocols.zeek` | Raises `UKCD::LDAP_Cleartext_Bind` (an LDAP password sent without TLS), `UKCD::SMBv1_In_Use` (a server that accepts SMB version 1) and, when `ZEEK_DHCP_SERVERS` is set, `UKCD::Unknown_DHCP_Server`. |
+| `mining.sig` | Signatures for cryptocurrency miners signing in to a pool (Stratum and XMRig). |
 | `scan.zeek` | Port and address scan detection (`UKCD::Port_Scan`, `UKCD::Address_Scan`), which Zeek no longer ships. |
 | `dns-tunnelling.zeek` | Raises `UKCD::DNS_Tunnelling` when one client looks up many distinct names below one domain. |
 | `intel.zeek` | Loads the UK Cyber Defence indicator lists and logs each sighting once an hour per host pair. |
@@ -99,6 +102,8 @@ Both deployments read the same keys: on bare metal from `/etc/zeek-node/zeek-nod
 | `ZEEK_NIC_TUNING` | `yes` | Turn off NIC offloads and enable promiscuous mode on the capture interfaces. |
 | `ZEEK_SHIP_REJECTED` | `no` | Also send every refused connection attempt, for the Wazuh blog rules 132703 and 132704. The node's scan detection reports scans either way. |
 | `ZEEK_SCAN_IGNORE` | | Sources never reported as scanners, such as authorised vulnerability scanners. |
+| `ZEEK_ALLOWED_SERVICE_DOMAINS` | | Domains of remote access tools, tunnelling services and file-sharing sites the client uses legitimately (for example `teamviewer.com`); never reported. |
+| `ZEEK_DHCP_SERVERS` | | The network's DHCP servers. When set, any other host answering DHCP is reported. |
 | `ZEEK_INTEL_SYNC` | `yes` | Refresh the intel files daily. |
 | `ZEEK_INTEL_BASE_URL` | the public ruleset's `lists/` | Where the indicator lists come from. |
 | `ZEEK_ICS` | `no` | Load the CISA ICSNPP parsers for industrial protocols beyond Zeek's own Modbus, DNP3 and MQTT. |
@@ -170,21 +175,26 @@ docker build --secret id=build_ca,src=/path/to/ca.pem -f docker/zeek/Dockerfile 
 |---|---|---|
 | `notice` | low | Zeek's and the node's detections (scans, guessing, tunnelling, TLS, Heartbleed, capture loss). |
 | `intel` | low | Indicator sightings. |
-| `conn_wazuh` | low | Exposed admin services, risky egress, large uploads, long connections, cleartext services. |
-| `files_wazuh` | low | Executable, script and installer transfers. |
+| `conn_wazuh` | low | Exposed admin and industrial services, risky egress, tunnels, large uploads, long connections, cleartext services. |
+| `files_wazuh` | low | Executable, script and installer transfers, executables disguised as documents. |
 | `ics_wazuh` | low | Industrial control system writes, commands, stops and starts, program transfers, configuration changes, sign-ins, reconnaissance and errors. Empty on a network without ICS traffic. |
+| `kerberos_wazuh`, `ntlm_wazuh`, `dce_rpc_wazuh`, `smb_files_wazuh` | low | Kerberoasting, Kerberos and NTLM password spraying, account guessing, DCSync, registry hive dumps, remote service, task and WMI execution, coerced authentication, PrintNightmare, Zerologon, tools written to administrative shares. |
 | `dns` | high | DGA, tunnelling, long names, the blog's DNS spoofing rules. |
 | `http`, `ssl` | medium | Log4Shell, payloads by IP address, PowerShell, path traversal, basic authentication, DNS over HTTPS. |
 | `ssh`, `ftp`, `snmp`, `rdp`, `software`, `smb_mapping` | low | Service logins, default SNMP communities, legacy RDP, admin shares, new software. |
 | `capture_loss`, `reporter` | low | Sensor health. |
 
-`kerberos`, `ntlm`, `dce_rpc` and `smb_files` add Kerberoasting, NTLM spraying, DCSync and remote service and task creation detections; they are busy on Windows networks, so add them where a sensor watches domain controllers, and fill in the `zeek-domain-controllers` list on the managers first. `conn`, `files`, `x509`, `dhcp`, `weird`, `known_hosts` and `known_services` can be added for investigation but no rule alerts on them. The sensor's own health line (`/opt/zeek/logs/zeek_health.log`) is always sent.
+The full `kerberos`, `ntlm`, `dce_rpc` and `smb_files` logs are busy on Windows networks; the `_wazuh` copies carry only what the rules use, and the rules match either. Fill in the `zeek-domain-controllers` list on the managers before deploying, or replication between domain controllers alerts as DCSync. `conn`, `files`, `x509`, `modbus`, `dnp3`, `mqtt_connect`, `ldap`, `dhcp`, `weird`, `known_hosts` and `known_services` can be added for investigation but no rule alerts on them.
+
+A node configured before these logs existed keeps the `WAZUH_LOGS` line in its configuration file. Add `ics_wazuh kerberos_wazuh ntlm_wazuh dce_rpc_wazuh smb_files_wazuh` to it when upgrading. The sensor's own health line (`/opt/zeek/logs/zeek_health.log`) is always sent.
 
 The agent reads each file from its start: `zeek-node-touch-logs` creates every listed log before the agent starts, because the agent would skip the beginning of a file that appeared later.
 
 ## Detections
 
 The rules are in the ruleset repository and are described in its README under *Zeek Network Sensor Rules*. In brief, the sensor raises alerts for internet hosts reaching internal administrative services (150000), internal hosts using SMB, RDP and similar towards the internet (150001), large uploads and long-lived external connections (150002, 150003), cleartext services and logins (150004, 150085, 150025), DGA and DNS tunnelling (150011, 150015, 150012, 150065), Log4Shell (150020, 150021), payload downloads (150022, 150041, 150043), PowerShell web requests (150023), DNS over HTTPS (150030), lateral tool transfer over SMB (150042, 150097), port and address scans (150051, 150052), password guessing (150053, 150056, 150082, 150106), Kerberoasting (150121), DCSync (150110), remote service and task creation (150111, 150112), threat intelligence matches (150075 to 150079) and sensor health (150115 to 150119).
+
+The node also reports remote access tools (150071), tunnelling services (150072), file-sharing sites (150073), cryptocurrency mining (150074), SSH tunnels, SOCKS and IRC to the internet (150005), web attack tools such as sqlmap and Nikto (150026, and 150027 from an internal host), certutil downloads (150028), executables disguised as documents (150044), RDP password guessing (150094), LDAP passwords in clear (150136), SMB version 1 (150137), rogue DHCP servers (150138), registry hive dumps (150113), WMI execution (150114), Kerberos password spraying and account guessing (150123, 150125), coerced authentication (150130 to 150132), PrintNightmare (150133) and Zerologon (150135).
 
 Four seed lists in the ruleset hold each environment's exceptions: `zeek-approved-inbound-hosts` (hosts such as an SSH bastion that may be reached from the internet), `zeek-domain-controllers`, and for industrial networks `zeek-ics-masters` and `zeek-ics-engineering` (below). Declare them on every manager node with the ruleset's `tools/declare-lists.sh` before deploying the rules.
 
@@ -204,11 +214,13 @@ ICS protocols are chatty: a SCADA master polls every outstation every few second
 
 Each distinct operation (the same requester, device, protocol, operation, unit and result) is written once every `ZEEK_ICS_REPEAT_MINUTES` minutes, with the number of repeats on the next record; refused sign-ins repeat every ten seconds instead, so password guessing still arrives as a series. Each Zeek worker keeps its own count, so with several workers a repeat can be reported once per worker.
 
-Zeek's own Modbus, DNP3 and MQTT analysers always feed the log. With `ZEEK_ICS=yes` the node also loads the [CISA ICSNPP](https://github.com/cisagov/ICSNPP) parsers, written by Idaho National Laboratory and published under the BSD 3-Clause licence, which add BACnet, EtherNet/IP and CIP, S7comm and S7comm-plus, OPC UA, PROFINET IO, GE SRTP, Omron FINS, Emerson ROC Plus, HART-IP, BSAP, GENISYS and IEEE C37.118 synchrophasors, and give Modbus and DNP3 records their addresses, values and control details. Each parser is pinned to a reviewed commit in [`lib/ics-packages.conf`](lib/ics-packages.conf) and installed by `zeek-node-ics-install`, which builds exactly those commits with `zkg`, checks that Zeek loads them and records what it built; nothing is upgraded automatically. The Docker image compiles them in a build stage of its own, so neither the compilers nor the sources reach the image; `docker compose build --build-arg ICS_PARSERS=no` leaves them out. On bare metal, `install.sh` installs the Zeek development packages and builds the parsers when the configuration says `ZEEK_ICS=yes`, which needs HTTPS access to `github.com`. If `ZEEK_ICS=yes` but the parsers are missing or at another commit, Zeek is not started.
+Zeek's own Modbus, DNP3 and MQTT analysers always feed the log. With `ZEEK_ICS=yes` the node also loads the [CISA ICSNPP](https://github.com/cisagov/ICSNPP) parsers, written by Idaho National Laboratory and published under the BSD 3-Clause licence, which add BACnet, EtherNet/IP and CIP, S7comm and S7comm-plus, OPC UA, PROFINET IO, GE SRTP, Omron FINS, Emerson ROC Plus, HART-IP, BSAP, GENISYS and IEEE C37.118 synchrophasors, and more Modbus and DNP3 detail. Without them, Zeek's own events still give Modbus writes their addresses and values, Modbus diagnostics their sub-function (so forcing a device into listen-only mode is a `state_change`), and DNP3 output commands their index and command. Each parser is pinned to a reviewed commit in [`lib/ics-packages.conf`](lib/ics-packages.conf) and installed by `zeek-node-ics-install`, which builds exactly those commits with `zkg`, checks that Zeek loads them and records what it built; nothing is upgraded automatically. The Docker image compiles them in a build stage of its own, so neither the compilers nor the sources reach the image; `docker compose build --build-arg ICS_PARSERS=no` leaves them out. On bare metal, `install.sh` installs the Zeek development packages and builds the parsers when the configuration says `ZEEK_ICS=yes`, which needs HTTPS access to `github.com`. If `ZEEK_ICS=yes` but the parsers are missing or at another commit, Zeek is not started.
 
 Some of these parsers log credentials in their own full logs on the sensor (OPC UA user-name tokens, the BACnet device-control password, the ROC Plus login). `ics_wazuh.log` never carries them: it records only that a password was supplied, the user or operator name, and whether the OPC UA channel had no security, so a cleartext sign-in can be reported without the secret leaving the sensor.
 
 The rules in `rules/150200-zeek_ics.xml` grade each operation by who issued it. Two seed lists in the ruleset describe the plant: `zeek-ics-masters` for SCADA servers, HMIs and other hosts that write to and operate the process all day, and `zeek-ics-engineering` for the engineering workstations that program, start, stop and configure controllers. A write from a master is counted but not stored; the same write from any other host is an alert, a stop or a program download from anything but an engineering workstation is a high-severity alert, and any ICS operation from the internet is level 12. Until the two lists are filled in, every write, command and change is treated as coming from an unapproved host, so fill them in before forwarding `ics_wazuh` from a busy plant.
+
+Industrial ports (Modbus, S7, DNP3, EtherNet/IP, BACnet, IEC 60870-5-104, OPC UA, Niagara Fox, CODESYS, Omron FINS, GE SRTP, PROFINET, HART-IP, MELSEC and others) are also checked at connection level, so an internet host reaching one, or an internal host using one towards the internet, raises 150000 or 150001 whether or not Zeek parses the protocol. With `ZEEK_ICS=yes` the parsers also report what was done on the protocols they decode.
 
 ## Threat intelligence
 

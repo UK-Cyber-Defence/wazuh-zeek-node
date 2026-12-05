@@ -40,12 +40,16 @@ zeek_string() {   # quote a validated value as a Zeek string literal
     printf '"%s"' "$1"
 }
 
-zeek_list() {   # $1 = comma/space list, $2 = "str" or "net"
+zeek_list() {   # $1 = comma/space list, $2 = "str", "net" or "addr"
     local -a items
     local out="" i sep=""
     split_list "$1" items
     for i in "${items[@]}"; do
-        if [[ "$2" == str ]]; then out+="${sep}\"${i}\""; else
+        if [[ "$2" == str ]]; then out+="${sep}\"${i}\""
+        elif [[ "$2" == addr ]]; then
+            # IPv6 addresses are written [addr] in Zeek.
+            if [[ "${i}" == *:* ]]; then out+="${sep}[${i}]"; else out+="${sep}${i}"; fi
+        else
             # IPv6 subnets are written [addr]/len in Zeek.
             if [[ "${i}" == *:* ]]; then out+="${sep}[${i%/*}]/${i##*/}"; else out+="${sep}${i}"; fi
         fi
@@ -159,6 +163,8 @@ EOF
     printf 'redef UKCD::ics_repeat_interval = %d min;\n' "${CFG[ZEEK_ICS_REPEAT_MINUTES]}"
     [[ -z "${CFG[ZEEK_LOCAL_ZONES]}" ]] || printf 'redef Site::local_zones += { %s };\n' "$(zeek_list "${CFG[ZEEK_LOCAL_ZONES]}" str)"
     [[ -z "${CFG[ZEEK_SCAN_IGNORE]}" ]] || printf 'redef UKCD::scan_ignore += { %s };\n' "$(zeek_list "${CFG[ZEEK_SCAN_IGNORE]}" net)"
+    [[ -z "${CFG[ZEEK_ALLOWED_SERVICE_DOMAINS]}" ]] || printf 'redef UKCD::services_allowed += { %s };\n' "$(zeek_list "$(tr '[:upper:]' '[:lower:]' <<< "${CFG[ZEEK_ALLOWED_SERVICE_DOMAINS]}")" str)"
+    [[ -z "${CFG[ZEEK_DHCP_SERVERS]}" ]] || printf 'redef UKCD::dhcp_servers += { %s };\n' "$(zeek_list "${CFG[ZEEK_DHCP_SERVERS]}" addr)"
     [[ -z "${CFG[ZEEK_CAPTURE_FILTER]}" ]] || printf 'redef restrict_filters += { ["zeek-node"] = %s };\n' "$(zeek_string "${CFG[ZEEK_CAPTURE_FILTER]}")"
     # The intel files are always read; ZEEK_INTEL_SYNC only decides whether
     # they are downloaded automatically (zeek-node-intel-sync --source fills

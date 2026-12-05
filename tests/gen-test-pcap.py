@@ -10,9 +10,11 @@ and the malicious address and domain are taken from the UK Cyber Defence
 indicator lists, so the intel sync is tested with real list entries. Nothing
 here is sent anywhere: the script only writes a file.
 """
+import struct
 import sys
+import uuid
 
-from scapy.all import DNS, DNSQR, DNSRR, ICMP, IP, TCP, UDP, Ether, Raw, wrpcap  # noqa: F401
+from scapy.all import BOOTP, DHCP, DNS, DNSQR, DNSRR, ICMP, IP, TCP, UDP, Ether, Raw, wrpcap  # noqa: F401
 from scapy.layers.snmp import SNMP, SNMPget, SNMPvarbind
 from scapy.layers.tls.extensions import ServerName, TLS_Ext_ServerName
 from scapy.layers.tls.handshake import TLSClientHello
@@ -27,6 +29,14 @@ PLC = "192.168.10.20"                            # a Modbus/TCP controller
 ATTACKER = "45.141.233.34"                       # lists/hive/hive-attacker-ips
 MALICIOUS_IP = "196.251.85.62"                   # lists/malicious-ioc/malicious-ip
 MALICIOUS_DOMAIN = "instagram.archive.com.im"    # lists/malicious-ioc/malicious-domains
+
+# Plant network: none of these hosts is in the ICS lists, so every write,
+# command and change is from an unapproved host.
+RTU = "192.168.10.21"                            # DNP3 outstation
+BROKER = "192.168.10.22"                         # MQTT broker
+ENG = "192.168.10.60"                            # workstation issuing commands
+IOT = "192.168.10.70"                            # MQTT client
+ROGUE_DHCP = "192.168.10.99"                     # not in ZEEK_DHCP_SERVERS
 
 packets = []
 clock = [1764900000.0]
@@ -70,6 +80,76 @@ def dns(qname, answer=None, qtype="A", rcode=0, sport=40000, src=CLIENT):
     an = DNSRR(rrname=qname, type=qtype, ttl=300, rdata=answer) if answer else None
     emit(IP(src=RESOLVER, dst=src) / UDP(sport=53, dport=sport) /
          DNS(id=sport & 0xFFFF, qr=1, rd=1, ra=1, rcode=rcode, qd=DNSQR(qname=qname, qtype=qtype), an=an))
+
+
+# ------------------------------------------------------------ protocols --
+def modbus(tid, unit, pdu):
+    """A Modbus TCP frame: MBAP header and PDU."""
+    return struct.pack(">HHHB", tid, 0, len(pdu) + 1, unit) + pdu
+
+
+def dnp3_crc(data):
+    crc = 0
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA6BC if crc & 1 else crc >> 1
+    return struct.pack("<H", ~crc & 0xFFFF)
+
+
+def dnp3(ctrl, dest, src, user_data):
+    """A DNP3 link-layer frame carrying transport and application data."""
+    header = struct.pack("<BBBBHH", 0x05, 0x64, 5 + len(user_data), ctrl, dest, src)
+    frame = header + dnp3_crc(header)
+    for i in range(0, len(user_data), 16):
+        block = user_data[i:i + 16]
+        frame += block + dnp3_crc(block)
+    return frame
+
+
+def dnp3_request(seq, fc, objects=b""):
+    return dnp3(0xC4, 10, 1, bytes([0xC0 | seq, 0xC0 | seq, fc]) + objects)
+
+
+def dnp3_response(seq, iin, objects=b""):
+    return dnp3(0x44, 1, 10, bytes([0xC0 | seq, 0xC0 | seq, 0x81]) + struct.pack(">H", iin) + objects)
+
+
+def mqtt_string(s):
+    return struct.pack(">H", len(s)) + s
+
+
+def ber(tag, body):
+    return bytes([tag, len(body)]) + body
+
+
+def dcerpc(ptype, call_id, body):
+    """A connection-oriented DCE/RPC PDU (little-endian, single fragment)."""
+    return struct.pack("<BBBB4sHHI", 5, 0, ptype, 0x03, b"\x10\x00\x00\x00", 16 + len(body), 0, call_id) + body
+
+
+NDR = uuid.UUID("8a885d04-1ceb-11c9-9fe8-08002b104860").bytes_le + struct.pack("<I", 2)
+
+
+def dcerpc_call(src, sport, dst, interface, version, opnum):
+    """Bind to an RPC interface and call one operation, with the server's replies."""
+    bind = struct.pack("<HHIBBH", 4280, 4280, 0, 1, 0, 0) + struct.pack("<HBB", 0, 1, 0) + \
+        uuid.UUID(interface).bytes_le + struct.pack("<HH", version, 0) + NDR
+    sec_addr = b"135\x00"
+    ack = struct.pack("<HHIH", 4280, 4280, 0x1234, len(sec_addr)) + sec_addr
+    ack += b"\x00" * ((4 - (len(ack) % 4)) % 4)
+    ack += struct.pack("<BBHHH", 1, 0, 0, 0, 0) + NDR
+    request = struct.pack("<IHH", 16, 0, opnum) + b"\x00" * 16
+    response = struct.pack("<IHBB", 4, 0, 0, 0) + b"\x00" * 4
+    tcp_session(src, sport, dst, 135,
+                client_payloads=[dcerpc(11, 1, bind), dcerpc(0, 2, request)],
+                server_payloads=[dcerpc(12, 1, ack), dcerpc(2, 2, response)])
+
+
+def smb1(command, flags, body):
+    header = b"\xffSMB" + struct.pack("<BIBHH8sHHHHH", command, 0, flags, 0x0001, 0, b"\x00" * 8, 0, 0xFFFF, 0xFEFF, 0, 1)
+    msg = header + body
+    return struct.pack(">I", len(msg)) + msg
 
 
 def main(out):
@@ -142,6 +222,113 @@ def main(out):
     tcp_session(ATTACKER, 56001, PLC, 502,
                 client_payloads=[bytes.fromhex("000300000005012b0e0100")],
                 server_payloads=[bytes.fromhex("00030000000301ab01")])
+    # --- Industrial control systems --------------------------------------
+    # Modbus: a read (the plant's polling, never reported), a register write,
+    # a device identification request and a request for a function the PLC
+    # does not support, then a diagnostics request forcing it to listen only.
+    tcp_session(ENG, 57000, PLC, 502,
+                client_payloads=[modbus(1, 1, b"\x03\x00\x64\x00\x02"),
+                                 modbus(2, 1, b"\x06\x00\x64\x05\xdc"),
+                                 modbus(3, 1, b"\x2b\x0e\x01\x00"),
+                                 modbus(4, 1, b"\x41")],
+                server_payloads=[modbus(1, 1, b"\x03\x04\x00\x01\x00\x02"),
+                                 modbus(2, 1, b"\x06\x00\x64\x05\xdc"),
+                                 modbus(3, 1, b"\x2b\x0e\x01\x01\x00\x00\x01\x00\x04ACME"),
+                                 modbus(4, 1, b"\xc1\x01")])
+    tcp_session(ENG, 57001, PLC, 502, client_payloads=[modbus(5, 1, b"\x08\x00\x04\x00\x00")])
+    # Modbus write from the internet, and to the internet.
+    tcp_session(ATTACKER, 57002, PLC, 502,
+                client_payloads=[modbus(6, 1, b"\x05\x00\x0a\xff\x00")],
+                server_payloads=[modbus(6, 1, b"\x05\x00\x0a\xff\x00")])
+    tcp_session(ENG, 57003, INTERNET, 502,
+                client_payloads=[modbus(7, 1, b"\x06\x00\x01\x00\x01")],
+                server_payloads=[modbus(7, 1, b"\x06\x00\x01\x00\x01")])
+
+    # DNP3: a direct operate of a control relay output (latch on, index 3),
+    # then a cold restart; the outstation reports that it restarted.
+    crob = b"\x0c\x01\x28" + struct.pack("<HH", 1, 3) + struct.pack("<BBIIB", 0x03, 1, 0, 0, 0)
+    tcp_session(ENG, 57010, RTU, 20000,
+                client_payloads=[dnp3_request(1, 0x05, crob), dnp3_request(2, 0x0D)],
+                server_payloads=[dnp3_response(1, 0x0000, crob), dnp3_response(2, 0x8000)])
+
+    # MQTT: the broker refuses a sign-in.
+    connect = b"\x00\x04MQTT\x04\xc2\x00\x3c" + mqtt_string(b"sensor-17") + mqtt_string(b"sensor") + mqtt_string(b"wrong")
+    tcp_session(IOT, 57020, BROKER, 1883,
+                client_payloads=[b"\x10" + bytes([len(connect)]) + connect],
+                server_payloads=[b"\x20\x02\x00\x05"])
+
+    # --- Remote access, tunnelling and file-sharing services -------------
+    dns("relay-12ab34cd.net.anydesk.com", "52.84.0.20", sport=40010)
+    dns("g.api.mega.co.nz", "52.84.0.21", sport=40011)
+    hello = TLS(msg=[TLSClientHello(ext=[TLS_Ext_ServerName(servernames=[ServerName(servername=b"a1b2c3d4.ngrok-free.app")])])])
+    tcp_session(CLIENT, 53001, INTERNET, 443, client_payloads=[bytes(hello)], server_payloads=[])
+
+    # --- Cryptocurrency mining pool sign-in (Stratum).
+    tcp_session(CLIENT, 56000, INTERNET, 3333,
+                client_payloads=[b'{"id":1,"method":"mining.subscribe","params":["cpuminer/2.5.1"]}\n'],
+                server_payloads=[b'{"id":1,"result":[[["mining.notify","ae6812eb"]],"08000002",4],"error":null}\n'])
+
+    # --- SSH to the internet on port 443: a tunnel.
+    tcp_session(CLIENT, 56001, INTERNET, 443,
+                client_payloads=[b"SSH-2.0-OpenSSH_9.6\r\n"],
+                server_payloads=[b"SSH-2.0-OpenSSH_9.2p1 Debian-2\r\n"])
+
+    # --- LDAP simple bind with a password, without TLS.
+    bind = ber(0x02, b"\x03") + ber(0x04, b"cn=svc_backup,dc=corp,dc=local") + ber(0x80, b"Summer2026!")
+    bind_resp = ber(0x0a, b"\x00") + ber(0x04, b"") + ber(0x04, b"")
+    tcp_session(CLIENT, 56002, SERVER, 389,
+                client_payloads=[ber(0x30, ber(0x02, b"\x01") + ber(0x60, bind))],
+                server_payloads=[ber(0x30, ber(0x02, b"\x01") + ber(0x61, bind_resp))])
+
+    # --- SMB version 1 accepted by a server.
+    negotiate = b"\x00" + struct.pack("<H", 12) + b"\x02NT LM 0.12\x00"
+    words = struct.pack("<HBHHIIIIQHB", 0, 0x03, 50, 1, 16644, 65536, 0, 0x0000E3FD, 0, 0, 8)
+    data = b"\x11\x22\x33\x44\x55\x66\x77\x88" + b"WORKGROUP\x00"
+    tcp_session(CLIENT, 56003, SERVER, 445,
+                client_payloads=[smb1(0x72, 0x18, negotiate)],
+                server_payloads=[smb1(0x72, 0x98, b"\x11" + words + struct.pack("<H", len(data)) + data)])
+
+    # --- RPC: DCSync, a registry hive dump and PetitPotam.
+    dcerpc_call(CLIENT, 56010, SERVER, "e3514235-4b06-11d1-ab04-00c04fc2dcd2", 4, 3)    # drsuapi DRSGetNCChanges
+    dcerpc_call(CLIENT, 56011, SERVER, "338cd001-2244-31f1-aaaa-900038001003", 1, 0x14)  # winreg BaseRegSaveKey
+    dcerpc_call(CLIENT, 56012, SERVER, "c681d488-d850-11d0-8c52-00c04fd90f7e", 1, 0)     # efsrpc EfsRpcOpenFileRaw
+
+    # --- HTTP: vulnerability scanners from the internet and from inside,
+    # --- certutil fetching a tool, and an executable named as a PDF.
+    ok = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+    tcp_session(ATTACKER, 52010, SERVER, 80,
+                client_payloads=[b"GET /index.php?id=1%27 HTTP/1.1\r\nHost: www.victim.example\r\n"
+                                 b"User-Agent: sqlmap/1.8.3#stable (https://sqlmap.org)\r\n\r\n"],
+                server_payloads=[ok])
+    tcp_session(CLIENT, 52011, SERVER, 80,
+                client_payloads=[b"GET /admin/ HTTP/1.1\r\nHost: intranet.example\r\n"
+                                 b"User-Agent: Mozilla/5.00 (Nikto/2.5.0) (Evasions:None) (Test:000001)\r\n\r\n"],
+                server_payloads=[ok])
+    tcp_session(CLIENT, 52012, INTERNET, 80,
+                client_payloads=[b"GET /tools/nc.exe HTTP/1.1\r\nHost: tools.example-cdn.net\r\n"
+                                 b"User-Agent: CertUtil URL Agent\r\n\r\n"],
+                server_payloads=[b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: "
+                                 + str(len(exe)).encode() + b"\r\n\r\n" + exe])
+    tcp_session(CLIENT, 52013, INTERNET, 80,
+                client_payloads=[b"GET /d/7f3a HTTP/1.1\r\nHost: docs.example-share.net\r\n"
+                                 b"User-Agent: Mozilla/5.0\r\n\r\n"],
+                server_payloads=[b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\n"
+                                 b"Content-Disposition: attachment; filename=\"invoice-2291.pdf\"\r\nContent-Length: "
+                                 + str(len(exe)).encode() + b"\r\n\r\n" + exe])
+
+    # --- RDP password guessing: twelve sessions from one internet host.
+    for i in range(12):
+        tcp_session(ATTACKER, 51600 + i, SERVER, 3389,
+                    client_payloads=[b"\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00"],
+                    server_payloads=[b"\x03\x00\x00\x13\x0e\xd0\x00\x00\x12\x34\x00\x02\x00\x08\x00\x01\x00\x00\x00"])
+
+    # --- A DHCP offer from a host that is not a listed DHCP server.
+    mac = bytes.fromhex("020000aabbcc")
+    emit(IP(src="0.0.0.0", dst="255.255.255.255") / UDP(sport=68, dport=67) /
+         BOOTP(op=1, xid=0x5a5a0001, chaddr=mac) / DHCP(options=[("message-type", "discover"), "end"]))
+    emit(IP(src=ROGUE_DHCP, dst="255.255.255.255") / UDP(sport=67, dport=68) /
+         BOOTP(op=2, xid=0x5a5a0001, yiaddr="192.168.10.150", siaddr=ROGUE_DHCP, chaddr=mac) /
+         DHCP(options=[("message-type", "offer"), ("server_id", ROGUE_DHCP), ("subnet_mask", "255.255.255.0"), "end"]))
 
     # Advance the clock so SumStats epochs and the conn timeouts complete.
     clock[0] += 900

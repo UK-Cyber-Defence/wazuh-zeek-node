@@ -31,10 +31,11 @@
 ##!   ics_direction  internal, inbound, outbound or external
 ##!   ics_repeats    identical records suppressed since the last one
 ##!
-##! Zeek's own Modbus, DNP3 and MQTT analysers are always used. When
-##! ZEEK_ICS=yes the CISA ICSNPP parsers are loaded before this script and
-##! the handlers for them below come into force; Modbus and DNP3 records
-##! then carry addresses, values and control details.
+##! Zeek's own Modbus, DNP3 and MQTT analysers are always used; Zeek's
+##! Modbus request events give writes their addresses and values and
+##! diagnostics their sub-function. When ZEEK_ICS=yes the CISA ICSNPP
+##! parsers are loaded before this script and the handlers for them below
+##! come into force; DNP3 records then carry control details too.
 ##!
 ##! A record is written once per ics_repeat_interval for each combination of
 ##! requester, target, protocol, operation, unit and status; the number of
@@ -236,6 +237,113 @@ const modbus_config_diagnostics: set[string] = {
 	"Clear Overrun Counter and Flag",
 };
 
+@ifndef ( Modbus_Extended::LOG_DETAILED )
+# Without the ICSNPP Modbus parser, modbus.log names only the function.
+# Zeek's own request events carry the addresses, values and diagnostics
+# sub-function, so these functions are reported from the events instead,
+# in the form the ICSNPP handler below uses.
+const modbus_event_functions: set[string] = {
+	"WRITE_SINGLE_COIL", "WRITE_SINGLE_REGISTER", "WRITE_MULTIPLE_COILS",
+	"WRITE_MULTIPLE_REGISTERS", "MASK_WRITE_REGISTER",
+	"READ_WRITE_MULTIPLE_REGISTERS", "DIAGNOSTICS",
+};
+
+const modbus_diagnostic_names: table[count] of string = {
+	[0]  = "Return Query Data",
+	[1]  = "Restart Communications Option",
+	[2]  = "Return Diagnostic Register",
+	[3]  = "Change ASCII Input Delimiter",
+	[4]  = "Force Listen Only Mode",
+	[10] = "Clear Counters and Diagnostic Register",
+	[11] = "Return Bus Message Count",
+	[12] = "Return Bus Communication Error Count",
+	[13] = "Return Bus Exception Error Count",
+	[14] = "Return Slave Message Count",
+	[15] = "Return Slave No Response Count",
+	[16] = "Return Slave NAK Count",
+	[17] = "Return Slave Busy Count",
+	[18] = "Return Bus Character Overrun Count",
+	[20] = "Clear Overrun Counter and Flag",
+} &default=function(n: count): string { return fmt("Sub-function %d", n); };
+
+function modbus_event_values(v: ModbusRegisters): string
+	{
+	local parts: vector of string = vector();
+	for ( i in v )
+		{
+		if ( i >= 16 )
+			{
+			parts += "...";
+			break;
+			}
+		parts += cat(v[i]);
+		}
+	return join_string_vec(parts, ",");
+	}
+
+function modbus_event(c: connection, h: ModbusHeaders, category: string,
+                      func: string, detail: string)
+	{
+	ics(network_time(), c$uid, c$id, c$id$orig_h, c$id$resp_h, "modbus",
+	    category, func, detail, cat(h$uid), "");
+	}
+
+event modbus_write_single_coil_request(c: connection, headers: ModbusHeaders, address: count, value: bool)
+	{
+	modbus_event(c, headers, "write", "WRITE_SINGLE_COIL",
+	             fmt("address %d values %s", address, value ? "ON" : "OFF"));
+	}
+
+event modbus_write_single_register_request(c: connection, headers: ModbusHeaders, address: count, value: count)
+	{
+	modbus_event(c, headers, "write", "WRITE_SINGLE_REGISTER",
+	             fmt("address %d values %d", address, value));
+	}
+
+event modbus_write_multiple_coils_request(c: connection, headers: ModbusHeaders, start_address: count, coils: ModbusCoils)
+	{
+	modbus_event(c, headers, "write", "WRITE_MULTIPLE_COILS",
+	             fmt("address %d quantity %d", start_address, |coils|));
+	}
+
+event modbus_write_multiple_registers_request(c: connection, headers: ModbusHeaders, start_address: count, registers: ModbusRegisters)
+	{
+	modbus_event(c, headers, "write", "WRITE_MULTIPLE_REGISTERS",
+	             fmt("address %d quantity %d values %s", start_address, |registers|,
+	                 modbus_event_values(registers)));
+	}
+
+event modbus_mask_write_register_request(c: connection, headers: ModbusHeaders, address: count, and_mask: count, or_mask: count)
+	{
+	modbus_event(c, headers, "write", "MASK_WRITE_REGISTER",
+	             fmt("address %d and-mask 0x%04x or-mask 0x%04x", address, and_mask, or_mask));
+	}
+
+event modbus_read_write_multiple_registers_request(c: connection, headers: ModbusHeaders,
+                                                    read_start_address: count, read_quantity: count,
+                                                    write_start_address: count, write_registers: ModbusRegisters)
+	{
+	modbus_event(c, headers, "write", "READ_WRITE_MULTIPLE_REGISTERS",
+	             fmt("address %d quantity %d values %s", write_start_address, |write_registers|,
+	                 modbus_event_values(write_registers)));
+	}
+
+event modbus_diagnostics_request(c: connection, headers: ModbusHeaders, subfunction: count, data: string)
+	{
+	local detail = modbus_diagnostic_names[subfunction];
+	local category = "diagnostic";
+
+	# Forcing listen-only mode silences the device; restarting its
+	# communications resets it.
+	if ( detail in modbus_state_diagnostics )
+		category = "state_change";
+	else if ( detail in modbus_config_diagnostics )
+		category = "config";
+
+	modbus_event(c, headers, category, "DIAGNOSTICS", detail);
+	}
+@endif
+
 function ics_modbus(rec: Modbus::Info)
 	{
 	if ( ! rec?$func )
@@ -266,6 +374,10 @@ function ics_modbus(rec: Modbus::Info)
 
 @ifdef ( Modbus_Extended::LOG_DETAILED )
 	if ( func in modbus_detailed_functions )
+		return;
+@endif
+@ifndef ( Modbus_Extended::LOG_DETAILED )
+	if ( func in modbus_event_functions )
 		return;
 @endif
 
@@ -384,6 +496,55 @@ const dnp3_control_functions: set[string] = {
 	"SELECT", "OPERATE", "DIRECT_OPERATE", "DIRECT_OPERATE_NR",
 };
 
+@ifndef ( DNP3_Extended::LOG_CONTROL )
+# Without the ICSNPP DNP3 parser, dnp3.log names only the function. Zeek's
+# own events give a control relay output's index and command, held here by
+# connection until the request's dnp3.log record is written.
+global dnp3_control_detail: table[string] of string &create_expire=2 min;
+global dnp3_last_index: table[string] of count &create_expire=2 min;
+
+const dnp3_crob_codes: table[count] of string = {
+	[0] = "Nul", [1] = "Pulse On", [2] = "Pulse Off", [3] = "Latch On", [4] = "Latch Off",
+} &default=function(n: count): string { return fmt("Code %d", n); };
+
+event dnp3_application_request_header(c: connection, is_orig: bool, application: count, fc: count)
+	{
+	delete dnp3_last_index[c$uid];
+	}
+
+event dnp3_object_header(c: connection, is_orig: bool, obj_type: count, qua_field: count,
+                         number: count, rf_low: count, rf_high: count)
+	{
+	# Qualifiers 0x00 and 0x01 give the first index as a range.
+	if ( qua_field <= 0x01 )
+		dnp3_last_index[c$uid] = rf_low;
+	}
+
+event dnp3_object_prefix(c: connection, is_orig: bool, prefix_value: count)
+	{
+	dnp3_last_index[c$uid] = prefix_value;
+	}
+
+event dnp3_crob(c: connection, is_orig: bool, control_code: count, count8: count,
+                on_time: count, off_time: count, status_code: count)
+	{
+	if ( ! is_orig )
+		return;
+
+	local detail = "CROB";
+	if ( c$uid in dnp3_last_index )
+		detail += fmt(" index %d", dnp3_last_index[c$uid]);
+	if ( control_code & 0x40 != 0 )
+		detail += " Close";
+	else if ( control_code & 0x80 != 0 )
+		detail += " Trip";
+	detail += " " + dnp3_crob_codes[control_code & 0x0F];
+	if ( count8 > 1 )
+		detail += fmt(" x%d", count8);
+	dnp3_control_detail[c$uid] = detail;
+	}
+@endif
+
 function ics_dnp3(rec: DNP3::Info)
 	{
 	if ( rec?$fc_request && rec$fc_request in dnp3_categories &&
@@ -394,9 +555,17 @@ function ics_dnp3(rec: DNP3::Info)
 		# The ICSNPP control log gives the output, index and command.
 		skip = rec$fc_request in dnp3_control_functions;
 @endif
+		local detail = "";
+@ifndef ( DNP3_Extended::LOG_CONTROL )
+		if ( rec$fc_request in dnp3_control_functions && rec$uid in dnp3_control_detail )
+			{
+			detail = dnp3_control_detail[rec$uid];
+			delete dnp3_control_detail[rec$uid];
+			}
+@endif
 		if ( ! skip )
 			ics(rec$ts, rec$uid, rec$id, rec$id$orig_h, rec$id$resp_h, "dnp3",
-			    dnp3_categories[rec$fc_request], rec$fc_request, "", "", "");
+			    dnp3_categories[rec$fc_request], rec$fc_request, detail, "", "");
 		}
 
 	if ( ! rec?$iin )
