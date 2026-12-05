@@ -19,6 +19,9 @@
 #
 #  --keep leaves the containers, volumes and veth pair for inspection.
 #  Behind a TLS-inspecting proxy set BUILD_CA=/path/to/ca.pem.
+#  ICS_PARSERS=no builds the Zeek image without the ICSNPP parsers, which
+#  saves most of the build time; the ICS rules are still tested through
+#  Zeek's own Modbus analyser.
 # =============================================================================
 
 set -Eeuo pipefail
@@ -56,10 +59,13 @@ trap cleanup EXIT
 mkdir -p "${OUT}"
 build_args=()
 [[ -n "${BUILD_CA:-}" ]] && build_args=(--secret "id=build_ca,src=${BUILD_CA}")
+ICS_PARSERS="${ICS_PARSERS:-yes}"
+[[ "${ICS_PARSERS}" =~ ^(yes|no)$ ]] || { echo "ICS_PARSERS must be yes or no" >&2; exit 2; }
 
 # ------------------------------------------------------------------ build --
 log "building images"
-docker build -q "${build_args[@]}" -f "${ROOT}/docker/zeek/Dockerfile" -t ukcd/zeek-node-zeek:9.0 "${ROOT}" >/dev/null
+docker build -q "${build_args[@]}" --build-arg "ICS_PARSERS=${ICS_PARSERS}" \
+    -f "${ROOT}/docker/zeek/Dockerfile" -t ukcd/zeek-node-zeek:9.0 "${ROOT}" >/dev/null
 docker build -q "${build_args[@]}" -f "${ROOT}/docker/wazuh-agent/Dockerfile" -t "ukcd/zeek-node-wazuh-agent:${WAZUH_VERSION}" "${ROOT}" >/dev/null
 
 # ---------------------------------------------------------------- manager --
@@ -118,6 +124,7 @@ ZEEK_SENSOR_NAME=zeek-node-test
 ZEEK_CLIENT=TEST
 ZEEK_INTEL_SYNC=no
 ZEEK_SHIP_REJECTED=yes
+ZEEK_ICS=${ICS_PARSERS}
 WAZUH_MANAGER=127.0.0.1
 WAZUH_AGENT_GROUPS=default
 EOF
@@ -166,6 +173,8 @@ EXPECTED=(
     150085 "cleartext FTP login"
     150088 "default SNMP community"
     150090 "RDP session"
+    150200 "ICS: Modbus from an internet host"
+    150213 "ICS: Modbus write from a host that is not an approved ICS host"
 )
 # Zeek raises the scan and tunnelling notices when its 5-minute counting
 # interval ends, so wait up to 8 minutes for every expected alert.

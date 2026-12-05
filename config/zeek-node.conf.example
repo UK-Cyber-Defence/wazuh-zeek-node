@@ -64,6 +64,20 @@ ZEEK_SCAN_IGNORE=
 ZEEK_INTEL_SYNC=yes
 ZEEK_INTEL_BASE_URL=https://raw.githubusercontent.com/UK-Cyber-Defence/wazuh/main/lists
 
+# Industrial control systems. Zeek's own Modbus, DNP3 and MQTT analysers
+# always feed ics_wazuh.log. "yes" also loads the CISA ICSNPP parsers for
+# BACnet, EtherNet/IP and CIP, S7comm and S7comm-plus, OPC UA, PROFINET IO,
+# GE SRTP, Omron FINS, ROC Plus, HART-IP, BSAP, GENISYS and C37.118
+# synchrophasors, and adds detail to Modbus and DNP3. The Docker image
+# includes the parsers; on bare metal install.sh builds them when this is
+# "yes" (it needs HTTPS access to github.com).
+ZEEK_ICS=no
+
+# Minutes for which an identical ICS operation (same requester, target,
+# protocol, operation, unit and result) is reported only once. The next
+# record gives the number of repeats.
+ZEEK_ICS_REPEAT_MINUTES=10
+
 # ----------------------------------------------------------- Wazuh agent ----
 
 # Wazuh manager the agent reports to (through the HAProxy load balancers).
@@ -93,7 +107,7 @@ WAZUH_AGENT_GROUPS=
 # sensors; see README.md for what each adds and costs. Optional extras:
 # conn files x509 smb_files kerberos ntlm dce_rpc dhcp weird known_hosts
 # known_services
-WAZUH_LOGS=notice intel conn_wazuh files_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter
+WAZUH_LOGS=notice intel conn_wazuh files_wazuh ics_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter
 
 # Events per second the agent may send (at most 1000). Events above this
 # are queued (up to 100,000) and then dropped; see README.md on sizing.

@@ -35,6 +35,8 @@ declare -A CONFIG_DEFAULTS=(
     [ZEEK_SCAN_IGNORE]=""
     [ZEEK_INTEL_SYNC]="yes"
     [ZEEK_INTEL_BASE_URL]="https://raw.githubusercontent.com/UK-Cyber-Defence/wazuh/main/lists"
+    [ZEEK_ICS]="no"
+    [ZEEK_ICS_REPEAT_MINUTES]="10"
     [WAZUH_MANAGER]="xdr.hedsec.cyber-defence.io"
     [WAZUH_MANAGER_PORT]="1514"
     [WAZUH_REGISTRATION_SERVER]=""
@@ -43,13 +45,13 @@ declare -A CONFIG_DEFAULTS=(
     [WAZUH_MANAGER_CA_FILE]=""
     [WAZUH_AGENT_NAME]=""
     [WAZUH_AGENT_GROUPS]=""
-    [WAZUH_LOGS]="notice intel conn_wazuh files_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter"
+    [WAZUH_LOGS]="notice intel conn_wazuh files_wazuh ics_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter"
     [WAZUH_EPS]="500"
     [WAZUH_HOST_MONITORING]="yes"
 )
 
 # Zeek logs the agent may ship (WAZUH_LOGS must be a subset).
-readonly SHIPPABLE_LOGS="notice intel conn conn_wazuh files files_wazuh dns http ssl x509 ssh ftp snmp rdp software smb_mapping smb_files kerberos ntlm dce_rpc dhcp weird capture_loss reporter known_hosts known_services"
+readonly SHIPPABLE_LOGS="notice intel conn conn_wazuh files files_wazuh ics_wazuh dns http ssl x509 ssh ftp snmp rdp software smb_mapping smb_files kerberos ntlm dce_rpc dhcp weird capture_loss reporter known_hosts known_services"
 
 # Intel lists converted by zeek-node-intel-sync (see lib/intel-lists.conf).
 readonly INTEL_LISTS_FILE="${NODE_PREFIX}/lib/intel-lists.conf"
@@ -59,6 +61,23 @@ intel_lists() {
     local f="${INTEL_LISTS_FILE}"
     [[ -f "${f}" ]] || f="$(dirname -- "${BASH_SOURCE[0]}")/intel-lists.conf"
     grep -Ev '^[[:space:]]*(#|$)' -- "${f}"
+}
+
+# ICS parsers installed by zeek-node-ics-install (see lib/ics-packages.conf).
+readonly ICS_PACKAGES_FILE="${NODE_PREFIX}/lib/ics-packages.conf"
+
+# Print the pinned ICS parsers: name commit url, one per line. Refuses a
+# line that is not a cisagov GitHub repository at a full commit hash.
+ics_packages() {
+    local f="${ICS_PACKAGES_FILE}" name commit url extra
+    [[ -f "${f}" ]] || f="$(dirname -- "${BASH_SOURCE[0]}")/ics-packages.conf"
+    while IFS=$' \t' read -r name commit url extra; do
+        [[ -z "${name}" || "${name}" == \#* ]] && continue
+        [[ "${name}" =~ ^icsnpp-[a-z0-9-]{1,40}$ && "${commit}" =~ ^[0-9a-f]{40}$ &&
+           "${url}" == "https://github.com/cisagov/${name}" && -z "${extra}" ]] ||
+            die "malformed line in ${f}: ${name} ${commit} ${url}"
+        printf '%s %s %s\n' "${name}" "${commit}" "${url}"
+    done < "${f}"
 }
 
 # ------------------------------------------------------------------ logging --
@@ -194,6 +213,9 @@ validate_zeek_config() {
     valid_yes_no ZEEK_NIC_TUNING "${CFG[ZEEK_NIC_TUNING]}"
     valid_yes_no ZEEK_SHIP_REJECTED "${CFG[ZEEK_SHIP_REJECTED]}"
     valid_yes_no ZEEK_INTEL_SYNC "${CFG[ZEEK_INTEL_SYNC]}"
+    valid_yes_no ZEEK_ICS "${CFG[ZEEK_ICS]}"
+    valid_uint ZEEK_ICS_REPEAT_MINUTES "${CFG[ZEEK_ICS_REPEAT_MINUTES]}"
+    (( CFG[ZEEK_ICS_REPEAT_MINUTES] <= 1440 )) || die "ZEEK_ICS_REPEAT_MINUTES is larger than 1440 (a day)"
     _re_check ZEEK_INTEL_BASE_URL "${CFG[ZEEK_INTEL_BASE_URL]}" '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$' "use an https:// URL"
 
     # The filter is passed to Zeek inside a quoted string.

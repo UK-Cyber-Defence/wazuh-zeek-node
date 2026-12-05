@@ -7,6 +7,7 @@
 @load ./main
 @load ./log-extensions
 @load ./wazuh-logs
+@load ./ics
 @load ./scan
 @load ./dns-tunnelling
 @load ./intel
