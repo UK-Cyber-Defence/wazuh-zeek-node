@@ -22,7 +22,9 @@ SuccessExitStatus=1
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/opt/zeek/spool /opt/zeek/logs
+# zeekctl cron restarts a crashed Zeek inside this sandbox, so Zeek's
+# own writable paths are needed here too (first-seen database).
+ReadWritePaths=/opt/zeek/spool /opt/zeek/logs -/var/lib/zeek-node/state
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

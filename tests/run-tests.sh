@@ -126,11 +126,14 @@ ZEEK_INTEL_SYNC=no
 ZEEK_SHIP_REJECTED=yes
 ZEEK_ICS=${ICS_PARSERS}
 ZEEK_DHCP_SERVERS=192.168.10.1
+ZEEK_OT_NETS=192.168.10.0/24
+ZEEK_FIRST_SEEN_LEARN_DAYS=0
 WAZUH_MANAGER=127.0.0.1
 WAZUH_AGENT_GROUPS=default
 EOF
 ZEEK_NODE_ENV_FILE="${ROOT}/.env.test" ZEEK_NODE_SECRET="${ROOT}/secrets/test-registration.pass" \
-    compose up -d >/dev/null
+    compose up -d >/dev/null ||
+    { compose logs --tail 40 zeek >&2 || true; log "FAIL: the node did not start (output above)"; exit 1; }
 
 for _ in $(seq 1 60); do
     compose exec -T wazuh-agent grep -q "^status='connected'" /var/ossec/var/run/wazuh-agentd.state 2>/dev/null && break
@@ -140,20 +143,6 @@ compose exec -T wazuh-agent grep -q "^status='connected'" /var/ossec/var/run/waz
     { compose logs --tail 50 >&2; log "FAIL: the agent did not connect"; exit 1; }
 log "agent connected"
 
-# On first contact the manager sends the agent its group's shared
-# configuration and the agent reloads its daemons. The log collector can
-# miss records written during that reload, so wait for it to finish.
-for _ in $(seq 1 24); do
-    compose exec -T wazuh-agent grep -q "reloading due to shared configuration changes" /var/ossec/logs/ossec.log 2>/dev/null && break
-    sleep 5
-done
-for _ in $(seq 1 30); do
-    sleep 5
-    compose exec -T wazuh-agent /var/ossec/bin/wazuh-control status 2>/dev/null | grep -q 'wazuh-logcollector is running' &&
-        compose exec -T wazuh-agent grep -q "^status='connected'" /var/ossec/var/run/wazuh-agentd.state && break
-done
-sleep 10
-log "agent settled after its shared configuration"
 
 for _ in $(seq 1 60); do
     compose exec -T zeek /opt/zeek-node/bin/zeek-node-health --status >/dev/null 2>&1 && break
@@ -213,6 +202,10 @@ EXPECTED=(
     150223 "ICS: Modbus listen-only and DNP3 cold restart by an unapproved host"
     150242 "ICS: MQTT broker refused a sign-in"
     150255 "ICS: DNP3 outstation reports a restart"
+    150139 "first sighting: new device on the plant network"
+    150140 "first sighting: new pair of hosts on an industrial service"
+    150141 "first sighting: first write between two hosts"
+    150142 "first sighting: first restart between two hosts"
 )
 # Zeek raises the scan and tunnelling notices when its 5-minute counting
 # interval ends, so wait up to 8 minutes for every expected alert.

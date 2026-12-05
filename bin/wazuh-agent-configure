@@ -43,7 +43,7 @@ xml_escape() { local s=${1//&/&amp;}; s=${s//</&lt;}; s=${s//>/&gt;}; printf '%s
 render_ossec_conf() {
     local -a logs
     local l ca_line=""
-    split_list "${CFG[WAZUH_LOGS]}" logs
+    wazuh_logs logs
     [[ -n "${CFG[WAZUH_MANAGER_CA_FILE]}" ]] && ca_line="
       <server_ca_path>etc/manager-ca.pem</server_ca_path>"
 
@@ -203,10 +203,28 @@ EOF
     echo '</ossec_config>'
 }
 
+# A WAZUH_LOGS written without "default" does not follow the defaults:
+# say which default logs it leaves out, so an upgrade's new logs are not
+# missed without anyone knowing.
+note_missing_default_logs() {
+    local IFS=' '
+    local -a shipped defaults missing=()
+    local l
+    wazuh_logs shipped
+    (( WAZUH_LOGS_EXPLICIT )) || return 0
+    split_list "${DEFAULT_WAZUH_LOGS}" defaults
+    for l in "${defaults[@]}"; do
+        [[ " ${shipped[*]} " == *" ${l} "* ]] || missing+=("${l}")
+    done
+    (( ${#missing[@]} == 0 )) ||
+        log "note: WAZUH_LOGS does not include \"default\", so these default logs are not shipped: ${missing[*]}. Begin WAZUH_LOGS with \"default\" to follow the defaults."
+}
+
 main() {
     (( EUID == 0 )) || die "run as root"
     load_config
     validate_wazuh_config
+    note_missing_default_logs
     [[ -d "${OSSEC_DIR}/etc" ]] || die "the Wazuh agent is not installed in ${OSSEC_DIR}"
 
     local pass_file="${CFG[WAZUH_REGISTRATION_PASSWORD_FILE]}"
@@ -242,6 +260,13 @@ main() {
         'logcollector.remote_commands=0' \
         'wazuh_command.remote_commands=0' \
         'sca.remote_commands=0' \
+        '# When the agent restarts or reloads (as it does whenever the managers' \
+        '# change its group'"'"'s shared configuration), the log collector resumes' \
+        '# from its saved position and reads the backlog faster than the' \
+        '# reloading agent takes it. With the default queue of 1024 lines it' \
+        '# drops the overflow ("message queue is full"); this queue holds a' \
+        '# restart'"'"'s backlog.' \
+        'logcollector.queue_size=65536' \
         | write_file "${OSSEC_DIR}/etc/local_internal_options.conf" root:wazuh 0640; then
         changed=1; log "wrote local_internal_options.conf"
     fi

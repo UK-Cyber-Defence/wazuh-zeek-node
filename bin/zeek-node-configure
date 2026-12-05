@@ -165,6 +165,10 @@ EOF
     [[ -z "${CFG[ZEEK_SCAN_IGNORE]}" ]] || printf 'redef UKCD::scan_ignore += { %s };\n' "$(zeek_list "${CFG[ZEEK_SCAN_IGNORE]}" net)"
     [[ -z "${CFG[ZEEK_ALLOWED_SERVICE_DOMAINS]}" ]] || printf 'redef UKCD::services_allowed += { %s };\n' "$(zeek_list "$(tr '[:upper:]' '[:lower:]' <<< "${CFG[ZEEK_ALLOWED_SERVICE_DOMAINS]}")" str)"
     [[ -z "${CFG[ZEEK_DHCP_SERVERS]}" ]] || printf 'redef UKCD::dhcp_servers += { %s };\n' "$(zeek_list "${CFG[ZEEK_DHCP_SERVERS]}" addr)"
+    printf 'redef UKCD::first_seen = %s;\n' "$( [[ "${CFG[ZEEK_FIRST_SEEN]}" == yes ]] && echo T || echo F )"
+    printf 'redef UKCD::first_seen_learning = %d days;\n' "$(( 10#${CFG[ZEEK_FIRST_SEEN_LEARN_DAYS]} ))"
+    printf 'redef UKCD::first_seen_db = "%s";\n' "${NODE_STATE_DIR}/state/first-seen.sqlite"
+    [[ -z "${CFG[ZEEK_OT_NETS]}" ]] || printf 'redef UKCD::ot_nets += { %s };\n' "$(zeek_list "${CFG[ZEEK_OT_NETS]}" net)"
     [[ -z "${CFG[ZEEK_CAPTURE_FILTER]}" ]] || printf 'redef restrict_filters += { ["zeek-node"] = %s };\n' "$(zeek_string "${CFG[ZEEK_CAPTURE_FILTER]}")"
     # The intel files are always read; ZEEK_INTEL_SYNC only decides whether
     # they are downloaded automatically (zeek-node-intel-sync --source fills
@@ -193,6 +197,8 @@ render_ics_packages_zeek() {
 ensure_state() {
     install -d -m 0750 -o root -g zeek "${NODE_STATE_DIR}"
     install -d -m 0750 -o zeek -g zeek "${NODE_STATE_DIR}/intel"
+    # First-seen database (SQLite, with its journal files beside it).
+    install -d -m 0750 -o zeek -g zeek "${NODE_STATE_DIR}/state"
 
     if [[ ! -s "${NODE_STATE_DIR}/digest-salt" ]]; then
         log "generating the digest salt"

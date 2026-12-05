@@ -53,7 +53,7 @@ The node captures from a SPAN port or network TAP with Zeek 9.0 (the current lon
                                              ▼
                                          Wazuh agent  ── TLS 1514/tcp ──►  HAProxy ──► Wazuh managers
                                          (selected logs)                                 │ rules 132700-132733,
-                                                                                         │ 150000-150138, 150200-150256
+                                                                                         │ 150000-150142, 150200-150256
                                                                                          ▼
                                                                                    Graylog ──► Pulse
 ```
@@ -67,6 +67,7 @@ Zeek runs as an unprivileged `zeek` user that holds only the two capabilities pa
 | `services.zeek` | Raises `UKCD::Remote_Access_Tool`, `UKCD::Tunnel_Service` and `UKCD::File_Sharing_Service` when a host looks up or connects to one of about 90 domains of remote access tools, tunnelling services and anonymous file-sharing sites, once per host and service per day. |
 | `protocols.zeek` | Raises `UKCD::LDAP_Cleartext_Bind` (an LDAP password sent without TLS), `UKCD::SMBv1_In_Use` (a server that accepts SMB version 1) and, when `ZEEK_DHCP_SERVERS` is set, `UKCD::Unknown_DHCP_Server`. |
 | `mining.sig` | Signatures for cryptocurrency miners signing in to a pool (Stratum and XMRig). |
+| `first-seen.zeek` | Remembers, in an SQLite database that survives restarts, what it has seen on industrial networks, and raises `UKCD::New_OT_Device`, `UKCD::New_ICS_Peer` and `UKCD::New_ICS_Operation` for what is new. See [First sightings](#first-sightings). |
 | `scan.zeek` | Port and address scan detection (`UKCD::Port_Scan`, `UKCD::Address_Scan`), which Zeek no longer ships. |
 | `dns-tunnelling.zeek` | Raises `UKCD::DNS_Tunnelling` when one client looks up many distinct names below one domain. |
 | `intel.zeek` | Loads the UK Cyber Defence indicator lists and logs each sighting once an hour per host pair. |
@@ -104,6 +105,9 @@ Both deployments read the same keys: on bare metal from `/etc/zeek-node/zeek-nod
 | `ZEEK_SCAN_IGNORE` | | Sources never reported as scanners, such as authorised vulnerability scanners. |
 | `ZEEK_ALLOWED_SERVICE_DOMAINS` | | Domains of remote access tools, tunnelling services and file-sharing sites the client uses legitimately (for example `teamviewer.com`); never reported. |
 | `ZEEK_DHCP_SERVERS` | | The network's DHCP servers. When set, any other host answering DHCP is reported. |
+| `ZEEK_FIRST_SEEN` | `yes` | Report first sightings on industrial networks (see [First sightings](#first-sightings)). |
+| `ZEEK_FIRST_SEEN_LEARN_DAYS` | `7` | Days after the first-seen database is created during which the node learns silently. `0` reports from the start. |
+| `ZEEK_OT_NETS` | | Plant networks in which every new device is reported. Leave empty on office networks. |
 | `ZEEK_INTEL_SYNC` | `yes` | Refresh the intel files daily. |
 | `ZEEK_INTEL_BASE_URL` | the public ruleset's `lists/` | Where the indicator lists come from. |
 | `ZEEK_ICS` | `no` | Load the CISA ICSNPP parsers for industrial protocols beyond Zeek's own Modbus, DNP3 and MQTT. |
@@ -116,7 +120,7 @@ Both deployments read the same keys: on bare metal from `/etc/zeek-node/zeek-nod
 | `WAZUH_MANAGER_CA_FILE` | | CA certificate of the enrolment service; when set, the agent will not enrol with a manager it cannot verify. |
 | `WAZUH_AGENT_NAME` | `ZEEK_SENSOR_NAME` | |
 | `WAZUH_AGENT_GROUPS` | `Linux_<ZEEK_CLIENT>` | Agent groups; each must exist on the manager. |
-| `WAZUH_LOGS` | see [below](#what-is-sent-to-wazuh) | Zeek logs forwarded to Wazuh. |
+| `WAZUH_LOGS` | `default` | Zeek logs forwarded to Wazuh; see [below](#what-is-sent-to-wazuh). |
 | `WAZUH_EPS` | `500` | Events per second the agent may send (at most 1,000). |
 | `WAZUH_HOST_MONITORING` | `yes` (bare metal), `no` (Docker) | File integrity monitoring, SCA, rootcheck, inventory and journald for the sensor host itself. |
 
@@ -169,7 +173,7 @@ docker build --secret id=build_ca,src=/path/to/ca.pem -f docker/zeek/Dockerfile 
 
 ## What is sent to Wazuh
 
-`WAZUH_LOGS` lists the Zeek logs the agent forwards. The default carries everything the rules use at a volume a manager handles comfortably:
+`WAZUH_LOGS` lists the Zeek logs the agent forwards. The word `default` stands for the standard set below, which carries everything the rules use at a volume a manager handles comfortably and grows as the node gains detections, so a node whose `WAZUH_LOGS` contains `default` ships each new log when it is upgraded. Name a log to add it and put `-` before one to drop it, for example `WAZUH_LOGS=default modbus -software`. The standard set:
 
 | Log | Volume | Used for |
 |---|---|---|
@@ -186,7 +190,9 @@ docker build --secret id=build_ca,src=/path/to/ca.pem -f docker/zeek/Dockerfile 
 
 The full `kerberos`, `ntlm`, `dce_rpc` and `smb_files` logs are busy on Windows networks; the `_wazuh` copies carry only what the rules use, and the rules match either. Fill in the `zeek-domain-controllers` list on the managers before deploying, or replication between domain controllers alerts as DCSync. `conn`, `files`, `x509`, `modbus`, `dnp3`, `mqtt_connect`, `ldap`, `dhcp`, `weird`, `known_hosts` and `known_services` can be added for investigation but no rule alerts on them.
 
-A node configured before these logs existed keeps the `WAZUH_LOGS` line in its configuration file. Add `ics_wazuh kerberos_wazuh ntlm_wazuh dce_rpc_wazuh smb_files_wazuh` to it when upgrading. The sensor's own health line (`/opt/zeek/logs/zeek_health.log`) is always sent.
+Earlier releases wrote the whole default list into the configuration file. A `WAZUH_LOGS` that still holds one of those lists exactly is read as `default`. A list written by hand without `default` is used as it stands, and `wazuh-agent-configure` names the default logs it leaves out each time it runs. The sensor's own health line (`/opt/zeek/logs/zeek_health.log`) is always sent.
+
+When the agent restarts or reloads, as it does whenever the managers change its group's shared configuration, its log collector resumes each log from where it stopped and reads the backlog faster than the reloading agent takes it. The node raises the collector's queue from 1,024 lines to 65,536 (`logcollector.queue_size` in `local_internal_options.conf`), so a restart's backlog is queued rather than dropped.
 
 The agent reads each file from its start: `zeek-node-touch-logs` creates every listed log before the agent starts, because the agent would skip the beginning of a file that appeared later.
 
@@ -219,6 +225,18 @@ Zeek's own Modbus, DNP3 and MQTT analysers always feed the log. With `ZEEK_ICS=y
 Some of these parsers log credentials in their own full logs on the sensor (OPC UA user-name tokens, the BACnet device-control password, the ROC Plus login). `ics_wazuh.log` never carries them: it records only that a password was supplied, the user or operator name, and whether the OPC UA channel had no security, so a cleartext sign-in can be reported without the secret leaving the sensor.
 
 The rules in `rules/150200-zeek_ics.xml` grade each operation by who issued it. Two seed lists in the ruleset describe the plant: `zeek-ics-masters` for SCADA servers, HMIs and other hosts that write to and operate the process all day, and `zeek-ics-engineering` for the engineering workstations that program, start, stop and configure controllers. A write from a master is counted but not stored; the same write from any other host is an alert, a stop or a program download from anything but an engineering workstation is a high-severity alert, and any ICS operation from the internet is level 12. Until the two lists are filled in, every write, command and change is treated as coming from an unapproved host, so fill them in before forwarding `ics_wazuh` from a busy plant.
+
+### First sightings
+
+A plant network changes rarely: the same masters poll the same controllers with the same functions for years, so something seen for the first time deserves a look, and is often the only sign of an intruder using legitimate protocol functions. `first-seen.zeek` records what it sees in an SQLite database, `/var/lib/zeek-node/state/first-seen.sqlite` (the `zeek-state` volume in Docker), so restarts, upgrades and reboots do not make everything new again. It reports:
+
+| Notice | Rule | When |
+|---|---|---|
+| `UKCD::New_OT_Device` | 150139 | A host in `ZEEK_OT_NETS` sends or answers traffic for the first time. |
+| `UKCD::New_ICS_Peer` | 150140 | Two hosts talk over an industrial service (an industrial port, or Modbus or DNP3 on any port) for the first time. |
+| `UKCD::New_ICS_Operation` | 150141, 150142 | A host sends a device a write, control, state, program or configuration operation it has not sent that device before; level 10 for a first stop, restart or program transfer. |
+
+For `ZEEK_FIRST_SEEN_LEARN_DAYS` (seven) after the database is created, sightings are recorded silently while the node learns the plant's normal traffic. Install the node at least that long before relying on these alerts, and delete the database to learn again after a planned change to the plant. Each sighting is looked up at most once a day per Zeek process, and the database is written only when something is new; cluster workers share it, and SQLite decides which of them saw a thing first, so each is reported once.
 
 Industrial ports (Modbus, S7, DNP3, EtherNet/IP, BACnet, IEC 60870-5-104, OPC UA, Niagara Fox, CODESYS, Omron FINS, GE SRTP, PROFINET, HART-IP, MELSEC and others) are also checked at connection level, so an internet host reaching one, or an internal host using one towards the internet, raises 150000 or 150001 whether or not Zeek parses the protocol. With `ZEEK_ICS=yes` the parsers also report what was done on the protocols they decode.
 

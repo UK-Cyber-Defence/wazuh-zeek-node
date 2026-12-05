@@ -68,6 +68,19 @@ ZEEK_ALLOWED_SERVICE_DOMAINS=
 # other host answering DHCP requests is reported as a rogue DHCP server.
 ZEEK_DHCP_SERVERS=
 
+# First sightings, remembered across restarts in
+# /var/lib/zeek-node/state/first-seen.sqlite: the first time two hosts
+# talk over an industrial service, and the first time a host sends a
+# device a write, control, state, program or configuration operation.
+# For the first ZEEK_FIRST_SEEN_LEARN_DAYS days after the database is
+# created the sensor learns silently. Delete the database to relearn.
+ZEEK_FIRST_SEEN=yes
+ZEEK_FIRST_SEEN_LEARN_DAYS=7
+
+# Plant networks (comma-separated CIDRs) in which every new device is
+# reported. Leave empty on office networks, where new devices are routine.
+ZEEK_OT_NETS=
+
 # Refresh Zeek's threat intelligence daily from the UK Cyber Defence lists.
 # Needs HTTPS access to the URL below. Set to "no" on an isolated sensor.
 ZEEK_INTEL_SYNC=yes
@@ -112,11 +125,14 @@ WAZUH_AGENT_NAME=
 # Defaults to Linux_<ZEEK_CLIENT>, or "default" without a client code.
 WAZUH_AGENT_GROUPS=
 
-# Zeek logs forwarded to Wazuh, space-separated. The default suits most
-# sensors; see README.md for what each adds and costs. Optional extras:
-# conn files x509 smb_files kerberos ntlm dce_rpc modbus dnp3 mqtt_connect
-# ldap dhcp weird known_hosts known_services
-WAZUH_LOGS=notice intel conn_wazuh files_wazuh ics_wazuh kerberos_wazuh ntlm_wazuh dce_rpc_wazuh smb_files_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter
+# Zeek logs forwarded to Wazuh, space-separated. "default" stands for the
+# standard set, which suits most sensors and grows as the sensor gains
+# detections; see README.md for what each log adds and costs. Add a log by
+# naming it and drop one with a leading "-", for example
+#   WAZUH_LOGS=default modbus -software
+# Optional extras: conn files x509 smb_files kerberos ntlm dce_rpc modbus
+# dnp3 mqtt_connect ldap dhcp weird known_hosts known_services
+WAZUH_LOGS=default
 
 # Events per second the agent may send (at most 1000). Events above this
 # are queued (up to 100,000) and then dropped; see README.md on sizing.
