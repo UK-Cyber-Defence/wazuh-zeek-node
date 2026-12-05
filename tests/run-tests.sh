@@ -247,6 +247,8 @@ diagnose() {
     compose exec -T zeek sh -c 'grep -ho "\"note\":\"[^\"]*\"" /opt/zeek/logs/current/notice.log | sort | uniq -c' >&2 || true
     log "diagnostics: dhcp.log"
     compose exec -T zeek sh -c 'tail -n 5 /opt/zeek/logs/current/dhcp.log 2>/dev/null || echo "(no dhcp.log)"' >&2 || true
+    log "diagnostics: DHCP connections, weird.log and capture loss"
+    compose exec -T zeek sh -c 'grep -hE "\"id\.(orig|resp)_p\":6[78]," /opt/zeek/logs/current/conn.log | tail -n 6; tail -n 8 /opt/zeek/logs/current/weird.log 2>/dev/null; tail -n 2 /opt/zeek/logs/current/capture_loss.log 2>/dev/null' >&2 || true
     log "diagnostics: Zeek reporter.log"
     compose exec -T zeek sh -c 'tail -n 10 /opt/zeek/logs/current/reporter.log 2>/dev/null' >&2 || true
     log "diagnostics: agent warnings and errors"
