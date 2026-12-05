@@ -346,6 +346,15 @@ def main(out):
     clock[0] += 900
     emit(IP(src=CLIENT, dst=RESOLVER) / ICMP())
 
+    # Tail guard. Replayed on to a live interface, the last frames of a
+    # capture are sometimes never delivered (seen on GitHub's amd64 runners,
+    # where the DHCP offer above, then the last frame but one, went missing
+    # in about two runs in three). Nothing depends on these pings, so losing
+    # the tail costs nothing.
+    for seq in range(40):
+        emit(IP(src=CLIENT, dst=SERVER) / ICMP(type=8, id=0x5a5a, seq=seq) / Raw(b"tail guard"))
+        emit(IP(src=SERVER, dst=CLIENT) / ICMP(type=0, id=0x5a5a, seq=seq) / Raw(b"tail guard"))
+
     wrpcap(out, packets)
 
 
