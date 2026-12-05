@@ -88,7 +88,18 @@ printf 'analysisd.rlimit_nofile=16384\nremoted.rlimit_nofile=16384\nwazuh_db.rli
 sed -i '0,/<use_password>no<\/use_password>/s//<use_password>yes<\/use_password>/' /var/ossec/etc/ossec.conf
 printf '%s\n' "$2" > /var/ossec/etc/authd.pass
 chown root:wazuh /var/ossec/etc/authd.pass; chmod 0640 /var/ossec/etc/authd.pass
-/var/ossec/bin/wazuh-control restart >/dev/null 2>&1
+# A slow (for example emulated) manager can report a daemon still starting;
+# wait for the daemons the test needs instead of trusting the exit status.
+/var/ossec/bin/wazuh-control restart >/dev/null 2>&1 || true
+for _ in $(seq 1 60); do
+    st="$(/var/ossec/bin/wazuh-control status 2>/dev/null || true)"
+    if grep -q 'wazuh-analysisd is running' <<< "${st}" && grep -q 'wazuh-remoted is running' <<< "${st}" &&
+       grep -q 'wazuh-authd is running' <<< "${st}"; then exit 0; fi
+    sleep 5
+done
+echo "the test manager did not start" >&2
+/var/ossec/bin/wazuh-control status >&2 || true
+exit 1
 EOS
 
 # ------------------------------------------------------------------- node --
