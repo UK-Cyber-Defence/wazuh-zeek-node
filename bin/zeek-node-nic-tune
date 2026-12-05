@@ -6,11 +6,13 @@
 #
 #  For each interface in ZEEK_INTERFACES:
 #    * brings it up in promiscuous mode with ARP off, so the sensor never
-#      answers on the monitored segment;
+#      answers on the monitored segment (an interface that has an IP address
+#      is left answering, so a misconfigured sensor cannot cut itself off);
 #    * turns off receive and segmentation offloads (GRO, LRO, TSO, GSO and
 #      friends), which merge packets before Zeek sees them;
 #    * raises the receive ring to the card's maximum;
-#    * on bare metal, disables IPv6 on the interface so it takes no address.
+#    * disables IPv6 on the interface so it takes no address (where /proc/sys
+#      is writable and the interface has no address).
 #
 #  Interfaces that do not support a setting are left as they are. Skipped
 #  entirely when ZEEK_NIC_TUNING=no. Run as root (or with CAP_NET_ADMIN).
@@ -43,12 +45,19 @@ for iface in "${IFACES[@]}"; do
     [[ -e "/sys/class/net/${iface}" ]] || die "capture interface ${iface} does not exist"
 
     # The capture interface must not be the one the sensor is managed on.
+    # If it has an address, leave ARP and IPv6 alone so the sensor does not
+    # cut itself off; it still captures, but should be recabled.
+    addressed=0
     if ip -o addr show dev "${iface}" scope global 2>/dev/null | grep -q .; then
-        log "WARNING: ${iface} has an IP address; a capture interface should have none"
+        addressed=1
+        log "WARNING: ${iface} has an IP address, so it looks like a management interface; a capture interface should have none. ARP and IPv6 are left on."
     fi
 
-    ip link set dev "${iface}" up promisc on arp off \
-        || log "WARNING: could not set ${iface} up/promiscuous"
+    if (( addressed )); then
+        ip link set dev "${iface}" up promisc on || log "WARNING: could not set ${iface} up/promiscuous"
+    else
+        ip link set dev "${iface}" up promisc on arp off || log "WARNING: could not set ${iface} up/promiscuous"
+    fi
 
     for o in "${OFFLOADS[@]}"; do
         ethtool -K "${iface}" "${o}" off >/dev/null 2>&1 || true
@@ -60,7 +69,7 @@ for iface in "${IFACES[@]}"; do
     fi
 
     sysctl_file="/proc/sys/net/ipv6/conf/${iface}/disable_ipv6"
-    if [[ -w "${sysctl_file}" ]]; then
+    if (( ! addressed )) && [[ -w "${sysctl_file}" ]]; then
         echo 1 > "${sysctl_file}" 2>/dev/null || true
     fi
 
