@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  UK Cyber Defence - Zeek node: create the logs the agent reads
+# -----------------------------------------------------------------------------
+#  Usage : zeek-node-touch-logs
+#
+#  Creates an empty file for each log in WAZUH_LOGS that Zeek has not written
+#  yet, in /opt/zeek/logs/current, and the health log.
+#
+#  Why: Zeek creates a log only when it writes the first record. The Wazuh
+#  agent opens a file that appears after it started at its end, so those
+#  first records would never be sent. A file that exists when the agent
+#  starts is read from the start, and Zeek writes into the same file (it
+#  truncates, keeping the inode). After Zeek's first hourly rotation the
+#  agent follows each new file from its start, so this is only needed when
+#  Zeek (re)starts, before the agent starts. Run as the zeek user.
+# =============================================================================
+
+set -Eeuo pipefail
+IFS=$'\n\t'
+umask 027
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+declare -rx SCRIPT_NAME="zeek-node-touch-logs"
+
+# shellcheck source=../lib/common.sh
+source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+
+(( EUID != 0 )) || die "run as the zeek user"
+load_config
+validate_wazuh_config
+
+current="${ZEEK_PREFIX}/logs/current"
+[[ -d "${current}" ]] || die "${current} does not exist: is Zeek running?"
+
+declare -a LOGS
+split_list "${CFG[WAZUH_LOGS]}" LOGS
+created=0
+for l in "${LOGS[@]}"; do
+    f="${current}/${l}.log"
+    if [[ ! -e "${f}" ]]; then
+        : > "${f}"
+        created=$((created + 1))
+    fi
+done
+[[ -e "${HEALTH_LOG}" ]] || { : > "${HEALTH_LOG}"; created=$((created + 1)); }
+(( created == 0 )) || log "created ${created} empty log file(s) for the agent"

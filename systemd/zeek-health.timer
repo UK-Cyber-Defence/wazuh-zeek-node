@@ -1,0 +1,11 @@
+[Unit]
+Description=Zeek node: housekeeping and health check every 5 minutes
+Documentation=https://github.com/UK-Cyber-Defence/wazuh-zeek-node
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

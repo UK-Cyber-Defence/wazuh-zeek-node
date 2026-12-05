@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  UK Cyber Defence - Zeek node: prepare the capture interfaces
+# -----------------------------------------------------------------------------
+#  Usage : zeek-node-nic-tune
+#
+#  For each interface in ZEEK_INTERFACES:
+#    * brings it up in promiscuous mode with ARP off, so the sensor never
+#      answers on the monitored segment;
+#    * turns off receive and segmentation offloads (GRO, LRO, TSO, GSO and
+#      friends), which merge packets before Zeek sees them;
+#    * raises the receive ring to the card's maximum;
+#    * on bare metal, disables IPv6 on the interface so it takes no address.
+#
+#  Interfaces that do not support a setting are left as they are. Skipped
+#  entirely when ZEEK_NIC_TUNING=no. Run as root (or with CAP_NET_ADMIN).
+# =============================================================================
+
+set -Eeuo pipefail
+IFS=$'\n\t'
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+declare -rx SCRIPT_NAME="zeek-node-nic-tune"
+
+# shellcheck source=../lib/common.sh
+source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+
+load_config
+validate_zeek_config
+
+if [[ "${CFG[ZEEK_NIC_TUNING]}" != yes ]]; then
+    log "NIC tuning disabled (ZEEK_NIC_TUNING=no)"
+    exit 0
+fi
+
+command -v ethtool >/dev/null || die "ethtool is not installed"
+
+readonly OFFLOADS=(rx-gro-hw gro lro tso gso ufo sg rxvlan txvlan)
+
+declare -a IFACES
+split_list "${CFG[ZEEK_INTERFACES]}" IFACES
+
+for iface in "${IFACES[@]}"; do
+    [[ -e "/sys/class/net/${iface}" ]] || die "capture interface ${iface} does not exist"
+
+    # The capture interface must not be the one the sensor is managed on.
+    if ip -o addr show dev "${iface}" scope global 2>/dev/null | grep -q .; then
+        log "WARNING: ${iface} has an IP address; a capture interface should have none"
+    fi
+
+    ip link set dev "${iface}" up promisc on arp off \
+        || log "WARNING: could not set ${iface} up/promiscuous"
+
+    for o in "${OFFLOADS[@]}"; do
+        ethtool -K "${iface}" "${o}" off >/dev/null 2>&1 || true
+    done
+
+    max_rx="$( { ethtool -g "${iface}" 2>/dev/null || true; } | awk '/^Pre-set maximums/{m=1} m && /^RX:/{print $2; exit}')"
+    if [[ "${max_rx}" =~ ^[0-9]+$ ]] && (( max_rx > 0 )); then
+        ethtool -G "${iface}" rx "${max_rx}" >/dev/null 2>&1 || true
+    fi
+
+    sysctl_file="/proc/sys/net/ipv6/conf/${iface}/disable_ipv6"
+    if [[ -w "${sysctl_file}" ]]; then
+        echo 1 > "${sysctl_file}" 2>/dev/null || true
+    fi
+
+    log "${iface}: up, promiscuous, offloads off${max_rx:+, rx ring ${max_rx}}"
+done

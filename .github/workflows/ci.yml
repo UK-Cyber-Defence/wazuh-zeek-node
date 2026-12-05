@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly, to catch new Zeek and Wazuh package releases (Mondays 05:17 UTC).
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: |
+          shellcheck -x install.sh uninstall.sh lib/common.sh tests/run-tests.sh \
+            bin/zeek-node-configure bin/zeek-node-health bin/zeek-node-nic-tune bin/zeek-node-run \
+            bin/zeek-node-supervise bin/zeek-node-touch-logs bin/wazuh-agent-configure bin/wazuh-agent-run
+      - name: python
+        run: python3 -m py_compile bin/zeek-node-intel-sync tests/gen-test-pcap.py
+      - name: systemd units
+        run: |
+          for u in systemd/*.service systemd/*.timer; do
+            grep -q '^\[Unit\]' "$u" || { echo "$u: no [Unit] section"; exit 1; }
+          done
+
+  end-to-end:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the Wazuh ruleset
+        uses: actions/checkout@v4
+        with:
+          repository: UK-Cyber-Defence/wazuh
+          path: wazuh-ruleset
+      - name: Install test tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q tcpreplay python3-scapy iproute2
+      - name: Build, deploy, replay and check alerts
+        run: sudo tests/run-tests.sh "$GITHUB_WORKSPACE/wazuh-ruleset"
+      - name: Keep the alerts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: alerts
+          path: tests/out/alerts.json
+          if-no-files-found: ignore

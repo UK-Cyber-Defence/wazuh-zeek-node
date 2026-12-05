@@ -1,0 +1,53 @@
+# UK Cyber Defence Zeek node: Zeek, managed by zeekctl.
+#
+# zeekctl starts the logger, manager, proxy and AF_PACKET workers and exits;
+# they stay in this unit's control group until "systemctl stop zeek".
+# Zeek runs as the zeek user with only CAP_NET_RAW and CAP_NET_ADMIN.
+# zeek-health.timer restarts the unit if a node stops.
+[Unit]
+Description=Zeek network security monitor (UK Cyber Defence sensor)
+Documentation=https://github.com/UK-Cyber-Defence/wazuh-zeek-node https://docs.zeek.org/
+After=network-online.target zeek-nic-tune.service
+Wants=network-online.target zeek-nic-tune.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=zeek
+Group=zeek
+UMask=0027
+
+# Generate the configuration as root ("+"), then deploy as zeek.
+ExecStartPre=+/opt/zeek-node/bin/zeek-node-configure
+ExecStart=/opt/zeek/bin/zeekctl deploy
+ExecStartPost=/opt/zeek-node/bin/zeek-node-touch-logs
+ExecStartPost=-/opt/zeek-node/bin/zeek-node-health
+ExecReload=/opt/zeek/bin/zeekctl deploy
+ExecStop=/opt/zeek/bin/zeekctl stop
+TimeoutStartSec=300
+TimeoutStopSec=120
+LimitNOFILE=65536
+
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/zeek/spool /opt/zeek/logs /var/lib/zeek-node
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_PACKET AF_NETLINK
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

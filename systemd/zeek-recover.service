@@ -1,0 +1,12 @@
+# UK Cyber Defence Zeek node: restart Zeek when the health check finds a node
+# down. At most three times an hour; after that the health alert (136919)
+# stays raised in Wazuh for a person to look at.
+[Unit]
+Description=Zeek node: restart Zeek after a failed health check
+Documentation=https://github.com/UK-Cyber-Defence/wazuh-zeek-node
+StartLimitIntervalSec=1h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl restart zeek.service

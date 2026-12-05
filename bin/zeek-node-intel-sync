@@ -1,0 +1,207 @@
+#!/usr/bin/python3 -I
+"""
+UK Cyber Defence - Zeek node: refresh the Zeek intel files.
+
+Usage:  zeek-node-intel-sync [--source DIR]
+
+Downloads the indicator lists named in /opt/zeek-node/lib/intel-lists.conf
+from ZEEK_INTEL_BASE_URL (the public UK-Cyber-Defence/wazuh lists by default)
+and writes them as Zeek intel files in /var/lib/zeek-node/intel. Zeek re-reads
+a file when it changes. --source reads the lists from a local copy of the
+repository's lists/ directory instead (used by the tests, or for a sensor
+with no internet access).
+
+Every file is rewritten on every run, even if unchanged, so that Zeek
+re-inserts the indicators and they do not expire (Intel::item_expiration).
+A list that cannot be fetched or parsed leaves its existing file untouched.
+
+Each list entry is validated before use: an entry that is not a well-formed
+address, prefix, domain or hash is skipped and counted. Run as the zeek user.
+Standard library only; nothing downloaded is executed.
+"""
+import ipaddress
+import os
+import re
+import ssl
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+PREFIX = "/opt/zeek-node"
+CONFIG_FILE = os.environ.get("ZEEK_NODE_CONFIG", "/etc/zeek-node/zeek-node.conf")
+LISTS_FILE = os.path.join(PREFIX, "lib", "intel-lists.conf")
+INTEL_DIR = "/var/lib/zeek-node/intel"
+DEFAULT_BASE = "https://raw.githubusercontent.com/UK-Cyber-Defence/wazuh/main/lists"
+MAX_BYTES = 8 * 1024 * 1024
+TIMEOUT = 30
+
+DOMAIN_RE = re.compile(r"^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$")
+HASH_RE = re.compile(r"^(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$")
+PREFIX_RE = re.compile(r"^(\d{1,3}\.){1,3}$")
+DESC_BAD = re.compile(r"[\t\r\n\x00-\x1f\x7f]")
+
+
+def log(msg):
+    print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "[zeek-node-intel-sync]", msg, file=sys.stderr)
+
+
+def config_value(key, default):
+    """The value from the environment, else the node config file (parsed, not executed)."""
+    if key in os.environ:
+        return os.environ[key]
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"^%s=(.*)$" % re.escape(key), line.strip())
+                if m:
+                    v = m.group(1)
+                    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                        v = v[1:-1]
+                    return v
+    except OSError:
+        pass
+    return default
+
+
+def read_lists():
+    path = LISTS_FILE if os.path.exists(LISTS_FILE) else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib", "intel-lists.conf")
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            name, rel, kind = line.split()
+            if not re.match(r"^[a-z0-9][a-z0-9._-]*$", name) or not re.match(r"^[A-Za-z0-9._/-]+$", rel) or ".." in rel:
+                raise ValueError("bad entry in intel-lists.conf: " + line)
+            if kind not in ("ADDR", "DOMAIN", "FILE_HASH"):
+                raise ValueError("bad indicator type in intel-lists.conf: " + kind)
+            out.append((name, rel, kind))
+    return out
+
+
+def fetch(base, rel, source_dir):
+    if source_dir:
+        with open(os.path.join(source_dir, rel), "rb") as f:
+            data = f.read(MAX_BYTES + 1)
+    else:
+        url = base.rstrip("/") + "/" + rel
+        ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        req = urllib.request.Request(url, headers={"User-Agent": "ukcd-zeek-node-intel-sync"})
+        with urllib.request.urlopen(req, timeout=TIMEOUT, context=ctx) as resp:
+            if resp.status != 200:
+                raise urllib.error.HTTPError(url, resp.status, "unexpected status", resp.headers, None)
+            data = resp.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError("list larger than %d bytes" % MAX_BYTES)
+    return data.decode("utf-8", errors="strict")
+
+
+def split_entry(line):
+    """A CDB list line is key:value; a key containing ':' is quoted."""
+    line = line.strip()
+    if line.startswith('"'):
+        end = line.find('"', 1)
+        if end < 0:
+            return None, None
+        key, rest = line[1:end], line[end + 1:]
+        value = rest[1:] if rest.startswith(":") else ""
+        return key, value
+    key, _, value = line.partition(":")
+    return key, value
+
+
+def convert(kind, key, value):
+    """Return (indicator, zeek type) or None if the entry is not valid."""
+    key = key.strip()
+    if kind == "ADDR":
+        if PREFIX_RE.match(key):
+            octets = key.rstrip(".").split(".")
+            if any(int(o) > 255 for o in octets):
+                return None
+            bits = 8 * len(octets)
+            net = ".".join(octets + ["0"] * (4 - len(octets))) + "/" + str(bits)
+            return str(ipaddress.ip_network(net)), "Intel::SUBNET"
+        try:
+            if "/" in key:
+                return str(ipaddress.ip_network(key, strict=False)), "Intel::SUBNET"
+            return str(ipaddress.ip_address(key)), "Intel::ADDR"
+        except ValueError:
+            return None
+    if kind == "DOMAIN":
+        key = key.lower().rstrip(".")
+        return (key, "Intel::DOMAIN") if DOMAIN_RE.match(key) else None
+    if kind == "FILE_HASH":
+        key = key.lower()
+        return (key, "Intel::FILE_HASH") if HASH_RE.match(key) else None
+    return None
+
+
+def write_intel(name, source, rows):
+    path = os.path.join(INTEL_DIR, name + ".dat")
+    fd, tmp = tempfile.mkstemp(dir=INTEL_DIR, prefix="." + name + ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("#fields\tindicator\tindicator_type\tmeta.source\tmeta.desc\n")
+            for indicator, ztype, desc in rows:
+                f.write("%s\t%s\t%s\t%s\n" % (indicator, ztype, source, desc or "-"))
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def main(argv):
+    source_dir = None
+    if argv[1:2] == ["--source"] and len(argv) == 3:
+        source_dir = argv[2]
+    elif len(argv) != 1:
+        sys.exit(__doc__)
+
+    if config_value("ZEEK_INTEL_SYNC", "yes") != "yes" and not source_dir:
+        log("intel sync is disabled (ZEEK_INTEL_SYNC=no)")
+        return 0
+
+    base = config_value("ZEEK_INTEL_BASE_URL", DEFAULT_BASE)
+    if not re.match(r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$", base):
+        log("ZEEK_INTEL_BASE_URL must be an https:// URL")
+        return 1
+    if not os.path.isdir(INTEL_DIR):
+        log(INTEL_DIR + " does not exist: run zeek-node-configure first")
+        return 1
+
+    failures = 0
+    for name, rel, kind in read_lists():
+        try:
+            text = fetch(base, rel, source_dir)
+        except (OSError, ValueError, urllib.error.URLError) as e:
+            log("%s: not updated (%s)" % (rel, e))
+            failures += 1
+            continue
+        rows, skipped, seen = [], 0, set()
+        for line in text.splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            key, value = split_entry(line)
+            item = convert(kind, key, value) if key else None
+            if not item or item[0] in seen:
+                skipped += 1 if not item else 0
+                continue
+            seen.add(item[0])
+            desc = DESC_BAD.sub(" ", (value or "").strip())[:200]
+            rows.append((item[0], item[1], desc))
+        source = "ukcd:" + rel.replace("/", ":")
+        write_intel(name, source, rows)
+        log("%s: %d indicators%s" % (rel, len(rows), ", %d invalid entries skipped" % skipped if skipped else ""))
+
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    os.umask(0o027)
+    sys.exit(main(sys.argv))

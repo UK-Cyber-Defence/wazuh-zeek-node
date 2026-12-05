@@ -1,0 +1,11 @@
+# Installed as /etc/logrotate.d/zeek-node. Zeek rotates its own logs; this
+# covers the sensor's health log, which the Wazuh agent follows by name.
+/opt/zeek/logs/zeek_health.log {
+    weekly
+    rotate 4
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0640 zeek zeek
+}

@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  UK Cyber Defence - Zeek node: container entrypoint (Wazuh agent)
+# -----------------------------------------------------------------------------
+#  Writes the agent configuration, restores the agent key from the state
+#  volume, starts the agent and watches it:
+#
+#    * the agent key (etc/client.keys) is copied back to the state volume
+#      whenever it changes, so a recreated container keeps its identity
+#      instead of enrolling as a new agent;
+#    * if any agent daemon stops, the container exits and Docker restarts it;
+#    * on SIGTERM the agent is stopped cleanly.
+#
+#  The agent's own log is copied to standard output for "docker logs".
+# =============================================================================
+
+set -Euo pipefail
+IFS=$'\n\t'
+umask 027
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+declare -rx SCRIPT_NAME="wazuh-agent-run"
+BIN_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
+readonly BIN_DIR
+
+# shellcheck source=../lib/common.sh
+source "${BIN_DIR}/../lib/common.sh"
+
+readonly OSSEC_DIR="/var/ossec"
+readonly CONTROL="${OSSEC_DIR}/bin/wazuh-control"
+readonly KEYS="${OSSEC_DIR}/etc/client.keys"
+readonly STATE="/var/lib/wazuh-agent"
+readonly SAVED_KEYS="${STATE}/client.keys"
+
+tail_pid=""
+stop() {
+    log "stopping the Wazuh agent"
+    "${CONTROL}" stop >/dev/null 2>&1 || true
+    save_keys
+    [[ -n "${tail_pid}" ]] && kill "${tail_pid}" 2>/dev/null
+    exit 0
+}
+
+save_keys() {
+    if [[ -s "${KEYS}" ]] && ! cmp -s -- "${KEYS}" "${SAVED_KEYS}" 2>/dev/null; then
+        install -m 0600 -o root -g root -- "${KEYS}" "${SAVED_KEYS}" && log "saved the agent key"
+    fi
+}
+
+(( EUID == 0 )) || die "the agent entrypoint must run as root"
+trap stop TERM INT
+
+"${BIN_DIR}/wazuh-agent-configure" || die "agent configuration failed"
+
+install -d -m 0700 -o root -g root "${STATE}"
+if [[ -s "${SAVED_KEYS}" ]] && ! cmp -s -- "${SAVED_KEYS}" "${KEYS}" 2>/dev/null; then
+    install -m 0640 -o root -g wazuh -- "${SAVED_KEYS}" "${KEYS}"
+    log "restored the agent key"
+fi
+
+# The agent waits for Zeek's logs to appear; that is normal on first start.
+[[ -d "${ZEEK_PREFIX}/logs/current" ]] || log "Zeek logs not present yet; the agent will pick them up when they appear"
+
+"${CONTROL}" start || die "the Wazuh agent failed to start"
+
+touch "${OSSEC_DIR}/logs/ossec.log"
+tail -n 0 -F "${OSSEC_DIR}/logs/ossec.log" &
+tail_pid=$!
+
+while :; do
+    sleep 30 &
+    wait $! || true
+    save_keys
+    if "${CONTROL}" status | grep -q 'not running'; then
+        "${CONTROL}" status >&2 || true
+        log "an agent daemon has stopped; exiting so the container restarts"
+        "${CONTROL}" stop >/dev/null 2>&1 || true
+        exit 1
+    fi
+done

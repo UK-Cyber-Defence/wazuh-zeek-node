@@ -1,0 +1,15 @@
+# Local configuration and secrets
+.env
+.env.test
+secrets/*
+!secrets/README.md
+*.pass
+# Test output
+tests/out/
+*.pcap
+# Editor and manual backups
+*.bak
+*.orig
+*~
+__pycache__/
+wazuh-ruleset/

@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  UK Cyber Defence - Zeek node: end-to-end test
+# -----------------------------------------------------------------------------
+#  Usage : sudo tests/run-tests.sh /path/to/UK-Cyber-Defence/wazuh [--keep]
+#
+#  Needs a Linux host with Docker, tcpreplay, iproute2 and python3-scapy.
+#  Runs everything on the test host only; nothing is sent elsewhere:
+#
+#    1. builds both images;
+#    2. starts a throwaway Wazuh manager (wazuh/wazuh-manager, same version as
+#       the agent) with enrolment by password, and deploys the given ruleset
+#       to it with that repository's own declare-lists.sh and deploy.sh;
+#    3. creates a veth pair (zt-cap0/zt-cap1), starts the node with compose
+#       capturing on zt-cap0, and seeds the intel files from the ruleset's
+#       lists (--source, no download);
+#    4. replays tests/gen-test-pcap.py's capture into zt-cap1;
+#    5. checks that every expected rule raised an alert on the manager.
+#
+#  --keep leaves the containers, volumes and veth pair for inspection.
+#  Behind a TLS-inspecting proxy set BUILD_CA=/path/to/ca.pem.
+# =============================================================================
+
+set -Eeuo pipefail
+IFS=$'\n\t'
+export LC_ALL=C
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+readonly ROOT
+readonly OUT="${ROOT}/tests/out"
+readonly MANAGER="zeek-node-test-manager"
+readonly WAZUH_VERSION="4.14.11"
+PASS="zeek-node-test-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+readonly PASS
+
+RULES_REPO="${1:-}"
+KEEP=0
+[[ "${2:-}" == "--keep" ]] && KEEP=1
+[[ -n "${RULES_REPO}" && -f "${RULES_REPO}/deploy.sh" ]] || { echo "usage: $0 /path/to/wazuh-ruleset-repo [--keep]" >&2; exit 2; }
+RULES_REPO="$(cd -- "${RULES_REPO}" && pwd -P)"
+(( EUID == 0 )) || { echo "run as root (it creates a veth pair)" >&2; exit 2; }
+
+log() { printf '%s [run-tests] %s\n' "$(date -u '+%H:%M:%SZ')" "$*" >&2; }
+compose() { docker compose -p zeek-node-test -f "${ROOT}/compose.yaml" -f "${ROOT}/tests/compose.test.yaml" "$@"; }
+
+# shellcheck disable=SC2317  # called by the EXIT trap
+cleanup() {
+    (( KEEP )) && { log "--keep: leaving the test containers, volumes and veth pair"; return; }
+    compose down -v >/dev/null 2>&1 || true
+    docker rm -f "${MANAGER}" >/dev/null 2>&1 || true
+    ip link del zt-cap0 >/dev/null 2>&1 || true
+    rm -f "${ROOT}/.env.test" "${ROOT}/secrets/test-registration.pass"
+}
+trap cleanup EXIT
+
+mkdir -p "${OUT}"
+build_args=()
+[[ -n "${BUILD_CA:-}" ]] && build_args=(--secret "id=build_ca,src=${BUILD_CA}")
+
+# ------------------------------------------------------------------ build --
+log "building images"
+docker build -q "${build_args[@]}" -f "${ROOT}/docker/zeek/Dockerfile" -t ukcd/zeek-node-zeek:9.0 "${ROOT}" >/dev/null
+docker build -q "${build_args[@]}" -f "${ROOT}/docker/wazuh-agent/Dockerfile" -t "ukcd/zeek-node-wazuh-agent:${WAZUH_VERSION}" "${ROOT}" >/dev/null
+
+# ---------------------------------------------------------------- manager --
+log "starting a test Wazuh manager ${WAZUH_VERSION}"
+docker rm -f "${MANAGER}" >/dev/null 2>&1 || true
+docker run -d --name "${MANAGER}" -p 127.0.0.1:1514:1514 -p 127.0.0.1:1515:1515 \
+    "wazuh/wazuh-manager:${WAZUH_VERSION}" >/dev/null
+for _ in $(seq 1 60); do
+    docker exec "${MANAGER}" /var/ossec/bin/wazuh-control status 2>/dev/null | grep -q 'wazuh-analysisd is running' && break
+    sleep 2
+done
+
+log "deploying the ruleset from ${RULES_REPO}"
+tar -C "$(dirname "${RULES_REPO}")" --exclude=.git -cf - "$(basename "${RULES_REPO}")" |
+    docker exec -i "${MANAGER}" sh -c 'mkdir -p /root/src && tar -C /root/src -xf -'
+docker exec -i "${MANAGER}" bash -s "$(basename "${RULES_REPO}")" "${PASS}" <<'EOS'
+set -euo pipefail
+repo=/root/src/$1
+# The manager image lacks flock; the scripts only use it as a lock.
+command -v flock >/dev/null || { printf '#!/bin/sh\nexit 0\n' > /usr/bin/flock; chmod 0755 /usr/bin/flock; }
+mkdir -p /run/lock
+# Test hosts may not allow Wazuh's default descriptor limits.
+printf 'analysisd.rlimit_nofile=16384\nremoted.rlimit_nofile=16384\nwazuh_db.rlimit_nofile=16384\n' >> /var/ossec/etc/local_internal_options.conf
+"${repo}/tools/declare-lists.sh" --no-restart lists seed-lists >/dev/null
+"${repo}/deploy.sh" --no-restart --allow-dirty >/dev/null
+sed -i '0,/<use_password>no<\/use_password>/s//<use_password>yes<\/use_password>/' /var/ossec/etc/ossec.conf
+printf '%s\n' "$2" > /var/ossec/etc/authd.pass
+chown root:wazuh /var/ossec/etc/authd.pass; chmod 0640 /var/ossec/etc/authd.pass
+/var/ossec/bin/wazuh-control restart >/dev/null 2>&1
+EOS
+
+# ------------------------------------------------------------------- node --
+log "starting the node on a veth pair"
+ip link del zt-cap0 >/dev/null 2>&1 || true
+ip link add zt-cap0 type veth peer name zt-cap1
+ip link set zt-cap1 up
+
+install -m 0600 /dev/null "${ROOT}/secrets/test-registration.pass"
+printf '%s\n' "${PASS}" > "${ROOT}/secrets/test-registration.pass"
+cat > "${ROOT}/.env.test" <<EOF
+ZEEK_INTERFACES=zt-cap0
+ZEEK_WORKERS_PER_INTERFACE=2
+ZEEK_LOCAL_NETS=192.168.10.0/24
+ZEEK_SENSOR_NAME=zeek-node-test
+ZEEK_CLIENT=TEST
+ZEEK_INTEL_SYNC=no
+ZEEK_SHIP_REJECTED=yes
+WAZUH_MANAGER=127.0.0.1
+WAZUH_AGENT_GROUPS=default
+EOF
+ZEEK_NODE_ENV_FILE="${ROOT}/.env.test" ZEEK_NODE_SECRET="${ROOT}/secrets/test-registration.pass" \
+    compose up -d >/dev/null
+
+for _ in $(seq 1 60); do
+    compose exec -T wazuh-agent grep -q "^status='connected'" /var/ossec/var/run/wazuh-agentd.state 2>/dev/null && break
+    sleep 5
+done
+compose exec -T wazuh-agent grep -q "^status='connected'" /var/ossec/var/run/wazuh-agentd.state ||
+    { compose logs --tail 50 >&2; log "FAIL: the agent did not connect"; exit 1; }
+log "agent connected"
+
+for _ in $(seq 1 60); do
+    compose exec -T zeek /opt/zeek-node/bin/zeek-node-health --status >/dev/null 2>&1 && break
+    sleep 5
+done
+
+log "seeding intel files from ${RULES_REPO}/lists"
+tar -C "${RULES_REPO}" -cf - lists | compose exec -T -u zeek zeek tar -C /tmp -xf -
+compose exec -T -u zeek zeek /opt/zeek-node/bin/zeek-node-intel-sync --source /tmp/lists
+sleep 10
+
+# ----------------------------------------------------------------- traffic --
+log "replaying the test capture"
+python3 -I "${ROOT}/tests/gen-test-pcap.py" "${OUT}/test.pcap"
+tcpreplay -q -i zt-cap1 --mbps 5 "${OUT}/test.pcap" >/dev/null
+EXPECTED=(
+    132704 "rejected connections from one source (blog rule, now per source)"
+    150000 "internet host reached an administrative service"
+    150001 "internal host used SMB towards the internet"
+    150004 "cleartext service"
+    150011 "NXDOMAIN burst (DGA)"
+    150012 "long DNS name"
+    150020 "Log4Shell in URL"
+    150021 "Log4Shell in User-Agent"
+    150022 "executable fetched by IP address"
+    150030 "DNS over HTTPS"
+    150041 "executable download"
+    150051 "UKCD::Port_Scan notice"
+    150065 "UKCD::DNS_Tunnelling notice"
+    150077 "intel: connection to a listed address"
+    150078 "intel: listed domain looked up"
+    150079 "intel: listed attacker connected in"
+    150085 "cleartext FTP login"
+    150088 "default SNMP community"
+    150090 "RDP session"
+)
+# Zeek raises the scan and tunnelling notices when its 5-minute counting
+# interval ends, so wait up to 8 minutes for every expected alert.
+log "waiting for the alerts (up to 8 minutes)"
+for _ in $(seq 1 48); do
+    sleep 10
+    docker exec "${MANAGER}" cat /var/ossec/logs/alerts/alerts.json > "${OUT}/alerts.json"
+    missing=0
+    for ((i = 0; i < ${#EXPECTED[@]}; i += 2)); do
+        grep -q "\"id\":\"${EXPECTED[i]}\"" "${OUT}/alerts.json" || { missing=1; break; }
+    done
+    (( missing == 0 )) && break
+done
+
+# ------------------------------------------------------------------ check --
+fail=0
+for ((i = 0; i < ${#EXPECTED[@]}; i += 2)); do
+    id="${EXPECTED[i]}"
+    if grep -q "\"id\":\"${id}\"" "${OUT}/alerts.json"; then
+        printf '  PASS %s %s\n' "${id}" "${EXPECTED[i + 1]}"
+    else
+        printf '  FAIL %s %s\n' "${id}" "${EXPECTED[i + 1]}"; fail=1
+    fi
+done
+
+if grep -q '"id":"13270[1367]"' "${OUT}/alerts.json" &&
+   python3 -c 'import json,sys
+for l in open(sys.argv[1]):
+    a=json.loads(l)
+    if a["rule"]["id"] in ("132701","132703","132706","132707") and a["rule"]["level"]>=3: sys.exit(0)
+sys.exit(1)' "${OUT}/alerts.json"; then
+    printf '  FAIL bulk blog rules (132701/132703/132706/132707) raised stored alerts\n'; fail=1
+fi
+
+if (( fail == 0 )); then log "all checks passed"; else log "some checks FAILED; alerts are in ${OUT}/alerts.json"; fi
+exit "${fail}"

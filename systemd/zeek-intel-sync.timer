@@ -1,0 +1,12 @@
+[Unit]
+Description=Zeek node: refresh threat intelligence daily
+Documentation=https://github.com/UK-Cyber-Defence/wazuh-zeek-node
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1d
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

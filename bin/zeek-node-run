@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  UK Cyber Defence - Zeek node: container entrypoint (Zeek)
+# -----------------------------------------------------------------------------
+#  Runs as root with only the capabilities the compose file grants, does the
+#  privileged set-up, then drops to the zeek user for good:
+#
+#    1. validate the configuration and write the Zeek configuration
+#    2. tune the capture interfaces (CAP_NET_ADMIN)
+#    3. hand the log and spool volumes to the zeek user
+#    4. exec zeek-node-supervise as zeek, keeping only CAP_NET_RAW and
+#       CAP_NET_ADMIN as ambient capabilities so Zeek can capture packets
+#
+#  The supervisor never regains root: no-new-privileges is set and the
+#  bounding set holds nothing else that would allow it.
+# =============================================================================
+
+set -Eeuo pipefail
+IFS=$'\n\t'
+umask 027
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+declare -rx SCRIPT_NAME="zeek-node-run"
+BIN_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
+readonly BIN_DIR
+
+# shellcheck source=../lib/common.sh
+source "${BIN_DIR}/../lib/common.sh"
+
+(( EUID == 0 )) || die "the entrypoint must start as root; it drops to the zeek user itself"
+
+"${BIN_DIR}/zeek-node-configure"
+"${BIN_DIR}/zeek-node-nic-tune"
+
+# Volumes may arrive owned by root; the zeek user owns its working areas.
+install -d -m 0750 -o zeek -g zeek "${ZEEK_PREFIX}/logs" "${ZEEK_PREFIX}/spool"
+find "${ZEEK_PREFIX}/logs" "${ZEEK_PREFIX}/spool" -xdev \! -user zeek -exec chown -h zeek:zeek {} + 2>/dev/null || true
+
+exec setpriv \
+    --reuid=zeek --regid=zeek --init-groups \
+    --inh-caps=-all,+net_raw,+net_admin \
+    --ambient-caps=-all,+net_raw,+net_admin \
+    --bounding-set=-all,+net_raw,+net_admin \
+    -- "${BIN_DIR}/zeek-node-supervise"

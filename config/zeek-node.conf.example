@@ -1,0 +1,104 @@
+# =============================================================================
+#  UK Cyber Defence - Zeek node configuration
+# -----------------------------------------------------------------------------
+#  Bare metal : /etc/zeek-node/zeek-node.conf (root:root, mode 0600 or 0640)
+#  Docker     : copy to .env in the repository root
+#
+#  KEY=value, one per line. Values are taken literally: nothing is expanded
+#  or executed. Unknown keys are refused. Apply changes on bare metal with
+#      sudo systemctl restart zeek wazuh-agent
+#  and in Docker with
+#      docker compose up -d --force-recreate
+# =============================================================================
+
+# ------------------------------------------------------------------ Zeek ----
+
+# Capture interface(s), comma-separated. Connect each to a SPAN/mirror port
+# or a network TAP. Never use the management interface. Required.
+ZEEK_INTERFACES=eth1
+
+# AF_PACKET workers per interface. "auto" uses (CPU cores - 2) / interfaces,
+# at most 16. Plan on one worker per ~250 Mbit/s of sustained traffic.
+ZEEK_WORKERS_PER_INTERFACE=auto
+
+# The client's internal networks, comma-separated CIDRs. Zeek uses these to
+# tell inbound from outbound traffic; the rules depend on it being right.
+ZEEK_LOCAL_NETS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7
+
+# The client's internal DNS zones (for example corp.example.co.uk), used to
+# spot internal names resolving to external addresses. Optional.
+ZEEK_LOCAL_ZONES=
+
+# Sensor name, used for the Wazuh agent name and the _sensor log field.
+# Defaults to the host name. Letters, digits, dot, dash, underscore.
+ZEEK_SENSOR_NAME=
+
+# Client short code as stored in Pulse (for example BAKTIL). Added to every
+# log record as _client and used for the default agent group Linux_<code>.
+ZEEK_CLIENT=
+
+# Days to keep compressed Zeek log archives on the sensor.
+ZEEK_LOG_RETENTION_DAYS=30
+
+# Optional BPF filter applied to all capture, for example to drop a backup
+# VLAN: not (vlan 300)
+ZEEK_CAPTURE_FILTER=
+
+# AF_PACKET ring buffer per worker, in MB.
+ZEEK_AF_PACKET_BUFFER_MB=128
+
+# Turn off NIC offloads and put the capture interfaces in promiscuous mode.
+ZEEK_NIC_TUNING=yes
+
+# Send every rejected connection attempt (REJ) to Wazuh, where the Wazuh blog
+# rules 132703/132704 count them. Off by default: the sensor's own scan
+# detection reports each scan once per source and target instead.
+ZEEK_SHIP_REJECTED=no
+
+# Sources never reported as scanners, such as authorised vulnerability
+# scanners. Comma-separated CIDRs.
+ZEEK_SCAN_IGNORE=
+
+# Refresh Zeek's threat intelligence daily from the UK Cyber Defence lists.
+# Needs HTTPS access to the URL below. Set to "no" on an isolated sensor.
+ZEEK_INTEL_SYNC=yes
+ZEEK_INTEL_BASE_URL=https://raw.githubusercontent.com/UK-Cyber-Defence/wazuh/main/lists
+
+# ----------------------------------------------------------- Wazuh agent ----
+
+# Wazuh manager the agent reports to (through the HAProxy load balancers).
+WAZUH_MANAGER=xdr.hedsec.cyber-defence.io
+WAZUH_MANAGER_PORT=1514
+
+# Enrolment service. Defaults to WAZUH_MANAGER.
+WAZUH_REGISTRATION_SERVER=
+WAZUH_REGISTRATION_PORT=1515
+
+# File holding the enrolment password (mode 0600). Docker uses the
+# compose secret instead and ignores this.
+WAZUH_REGISTRATION_PASSWORD_FILE=/etc/zeek-node/wazuh-registration.pass
+
+# Optional: CA certificate (PEM) of the managers' enrolment service. When
+# set, the agent refuses to enrol with a manager it cannot verify.
+WAZUH_MANAGER_CA_FILE=
+
+# Agent name. Defaults to ZEEK_SENSOR_NAME.
+WAZUH_AGENT_NAME=
+
+# Agent groups, comma-separated; each must exist on the manager.
+# Defaults to Linux_<ZEEK_CLIENT>, or "default" without a client code.
+WAZUH_AGENT_GROUPS=
+
+# Zeek logs forwarded to Wazuh, space-separated. The default suits most
+# sensors; see README.md for what each adds and costs. Optional extras:
+# conn files x509 smb_files kerberos ntlm dce_rpc dhcp weird known_hosts
+# known_services
+WAZUH_LOGS=notice intel conn_wazuh files_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter
+
+# Events per second the agent may send (at most 1000). Events above this
+# are queued (up to 100,000) and then dropped; see README.md on sizing.
+WAZUH_EPS=500
+
+# Monitor the sensor host itself (FIM, SCA, rootcheck, inventory, journald).
+# Always "no" in Docker.
+WAZUH_HOST_MONITORING=yes

@@ -1,0 +1,97 @@
+# =============================================================================
+#  UK Cyber Defence - Zeek node (Docker)
+# -----------------------------------------------------------------------------
+#  Two containers sharing Zeek's log volumes:
+#    zeek         captures on the host's capture interface(s) and writes logs
+#    wazuh-agent  reads the logs (read-only) and forwards them to the managers
+#
+#  1. cp config/zeek-node.conf.example .env    and set at least ZEEK_INTERFACES
+#  2. install -m 0600 /dev/null secrets/wazuh-registration.pass
+#     and write the Wazuh registration password into it
+#  3. docker compose build && docker compose up -d
+#
+#  See README.md for sizing, tuning and troubleshooting.
+# =============================================================================
+
+name: zeek-node
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  zeek:
+    build:
+      context: .
+      dockerfile: docker/zeek/Dockerfile
+    image: ukcd/zeek-node-zeek:9.0
+    init: true
+    restart: unless-stopped
+    # Zeek must see the host's capture interfaces.
+    network_mode: host
+    env_file: ${ZEEK_NODE_ENV_FILE:-.env}
+    environment:
+      WAZUH_HOST_MONITORING: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /run:size=8m,mode=0755
+      - /opt/zeek/etc:size=8m,mode=0755
+    volumes:
+      - zeek-logs:/opt/zeek/logs
+      - zeek-spool:/opt/zeek/spool
+      - zeek-state:/var/lib/zeek-node
+    # The entrypoint needs the first five to prepare the volumes and drop to
+    # the zeek user; Zeek itself keeps only NET_RAW and NET_ADMIN.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SETPCAP, NET_RAW, NET_ADMIN]
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    stop_grace_period: 2m
+    logging: *logging
+
+  wazuh-agent:
+    build:
+      context: .
+      dockerfile: docker/wazuh-agent/Dockerfile
+    image: ukcd/zeek-node-wazuh-agent:4.14.11
+    init: true
+    restart: unless-stopped
+    hostname: ${ZEEK_SENSOR_NAME:-zeek-node}
+    env_file: ${ZEEK_NODE_ENV_FILE:-.env}
+    environment:
+      WAZUH_HOST_MONITORING: "no"
+      WAZUH_REGISTRATION_PASSWORD_FILE: /run/secrets/wazuh_registration_password
+    secrets:
+      - wazuh_registration_password
+    volumes:
+      - zeek-logs:/opt/zeek/logs:ro
+      - zeek-spool:/opt/zeek/spool:ro
+      - wazuh-agent-state:/var/lib/wazuh-agent
+      - wazuh-agent-queue:/var/ossec/queue
+    # The agent daemons drop to the wazuh user; nothing else is needed.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
+    security_opt:
+      - no-new-privileges:true
+    # Start once Zeek is up and has created the log files the agent reads.
+    depends_on:
+      zeek:
+        condition: service_healthy
+    stop_grace_period: 1m
+    logging: *logging
+
+secrets:
+  wazuh_registration_password:
+    file: ${ZEEK_NODE_SECRET:-./secrets/wazuh-registration.pass}
+
+volumes:
+  zeek-logs:
+  zeek-spool:
+  zeek-state:
+  wazuh-agent-state:
+  wazuh-agent-queue:

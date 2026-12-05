@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  UK Cyber Defence - Zeek node: health check
+# -----------------------------------------------------------------------------
+#  Usage : zeek-node-health [--status]
+#
+#  Checks that every Zeek node is running and that the log disk has space,
+#  then appends one JSON line to /opt/zeek/logs/zeek_health.log for the Wazuh
+#  agent and keeps the latest result in /tmp/zeek-node-health.json:
+#
+#    {"ts":"...","_path":"zeek_health","_sensor":"...","_client":"...",
+#     "health":"ok|degraded|down","nodes_running":5,"nodes_total":5,
+#     "crashed":"worker-eth1-2","disk_used_pct":41,"message":"..."}
+#
+#  --status runs no checks: it reports the latest result and exits non-zero
+#  if it is "down" or more than 15 minutes old (the container health check).
+#  The result key is "health", not "status", which Wazuh reserves.
+#
+#  Exit status: 0 healthy, 1 degraded (disk), 2 nodes crashed or stopped.
+#  Run as the zeek user.
+# =============================================================================
+
+set -Eeuo pipefail
+IFS=$'\n\t'
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+declare -rx SCRIPT_NAME="zeek-node-health"
+
+# shellcheck source=../lib/common.sh
+source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+
+readonly DISK_WARN_PCT=90
+readonly HEALTH_LOG_MAX_BYTES=$((5 * 1024 * 1024))
+readonly STATE_FILE="/tmp/zeek-node-health.json"
+readonly STATE_MAX_AGE=900
+
+if [[ "${1:-}" == "--status" ]]; then
+    [[ -f "${STATE_FILE}" ]] || { echo "no health result yet"; exit 2; }
+    cat -- "${STATE_FILE}"
+    age=$(( $(date +%s) - $(stat -c '%Y' -- "${STATE_FILE}") ))
+    (( age <= STATE_MAX_AGE )) || { echo "health result is ${age}s old"; exit 2; }
+    grep -q '"health":"down"' -- "${STATE_FILE}" && exit 2
+    exit 0
+fi
+
+load_config
+
+json_escape() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '%s' "${s//[$'\t\n\r']/ }"; }
+
+status_out="$("${ZEEK_PREFIX}/bin/zeekctl" status 2>&1 || true)"
+# Lines: Name Type Host Status Pid Started
+total="$(awk 'NR > 1 && NF >= 4 && $2 ~ /^(logger|manager|proxy|worker)$/' <<< "${status_out}" | wc -l)"
+running="$(awk 'NR > 1 && NF >= 4 && $2 ~ /^(logger|manager|proxy|worker)$/ && $4 == "running"' <<< "${status_out}" | wc -l)"
+crashed="$(awk 'NR > 1 && NF >= 4 && $2 ~ /^(logger|manager|proxy|worker)$/ && $4 != "running" {print $1}' <<< "${status_out}" | paste -sd, -)"
+
+disk_pct="$(df -P -- "${ZEEK_PREFIX}/logs" 2>/dev/null | awk 'NR == 2 {gsub("%", "", $5); print $5}')"
+[[ "${disk_pct}" =~ ^[0-9]+$ ]] || disk_pct=0
+
+status="ok"; rc=0; message="all ${total} Zeek nodes running"
+if (( total == 0 )); then
+    status="down"; rc=2; message="zeekctl reports no nodes: Zeek is not running"
+elif (( running < total )); then
+    status="down"; rc=2; message="${running} of ${total} Zeek nodes running; not running: ${crashed}"
+elif (( disk_pct >= DISK_WARN_PCT )); then
+    status="degraded"; rc=1; message="log disk ${disk_pct}% full"
+fi
+
+line="$(printf '{"ts":"%s","_path":"zeek_health","_sensor":"%s",%s"health":"%s","nodes_running":%d,"nodes_total":%d,"crashed":"%s","disk_used_pct":%d,"message":"%s"}' \
+    "$(ts)" "$(json_escape "${CFG[ZEEK_SENSOR_NAME]}")" \
+    "${CFG[ZEEK_CLIENT]:+\"_client\":\"$(json_escape "${CFG[ZEEK_CLIENT]}")\",}" \
+    "${status}" "${running}" "${total}" "$(json_escape "${crashed}")" "${disk_pct}" "$(json_escape "${message}")")"
+
+printf '%s\n' "${line}" > "${STATE_FILE}.tmp" && mv -f -- "${STATE_FILE}.tmp" "${STATE_FILE}"
+
+# Keep the file small: the agent tolerates truncation.
+if [[ -f "${HEALTH_LOG}" ]] && (( $(stat -c '%s' -- "${HEALTH_LOG}") > HEALTH_LOG_MAX_BYTES )); then
+    : > "${HEALTH_LOG}"
+fi
+printf '%s\n' "${line}" >> "${HEALTH_LOG}"
+exit "${rc}"

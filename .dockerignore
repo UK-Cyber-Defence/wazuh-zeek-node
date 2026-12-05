@@ -1,0 +1,11 @@
+.git
+.github
+.env*
+secrets
+tests
+*.md
+config
+systemd
+install.sh
+uninstall.sh
+wazuh-ruleset

@@ -1,0 +1,24 @@
+# UK Cyber Defence Zeek node: prepare the capture interfaces before Zeek starts.
+[Unit]
+Description=Zeek node: tune capture interfaces
+Documentation=https://github.com/UK-Cyber-Defence/wazuh-zeek-node
+After=network-pre.target systemd-udev-settle.service
+Before=zeek.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/zeek-node/bin/zeek-node-nic-tune
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

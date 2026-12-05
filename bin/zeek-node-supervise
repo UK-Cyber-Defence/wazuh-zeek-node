@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  UK Cyber Defence - Zeek node: supervisor (container)
+# -----------------------------------------------------------------------------
+#  Runs as the zeek user, as the container's main process. Starts Zeek with
+#  zeekctl, creates the log files the agent reads (zeek-node-touch-logs),
+#  then every minute:
+#    * every 5 minutes runs "zeekctl cron" (restarts crashed nodes, archives
+#      and expires logs) and writes the health line for Wazuh;
+#    * once a day, and at start, refreshes the intel files.
+#  On SIGTERM it stops Zeek cleanly and exits.
+#
+#  On bare metal systemd does this job (zeek.service and the timers).
+# =============================================================================
+
+set -Euo pipefail
+IFS=$'\n\t'
+umask 027
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+declare -rx SCRIPT_NAME="zeek-node-supervise"
+BIN_DIR="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
+readonly BIN_DIR
+
+# shellcheck source=../lib/common.sh
+source "${BIN_DIR}/../lib/common.sh"
+
+readonly ZEEKCTL="${ZEEK_PREFIX}/bin/zeekctl"
+readonly CRON_INTERVAL=300
+readonly INTEL_INTERVAL=86400
+
+stopping=0
+stop() {
+    stopping=1
+    log "stopping Zeek"
+    "${ZEEKCTL}" stop || true
+    exit 0
+}
+trap stop TERM INT
+
+(( EUID != 0 )) || die "the supervisor must not run as root"
+
+load_config
+
+log "deploying Zeek"
+if ! "${ZEEKCTL}" deploy; then
+    "${ZEEKCTL}" diag 2>&1 | tail -n 60 >&2 || true
+    die "zeekctl deploy failed"
+fi
+"${BIN_DIR}/zeek-node-touch-logs" || log "WARNING: could not create the agent's log files"
+
+last_cron=0
+last_intel=0
+while (( ! stopping )); do
+    now="$(date +%s)"
+
+    if (( now - last_cron >= CRON_INTERVAL )); then
+        "${ZEEKCTL}" cron || log "WARNING: zeekctl cron failed"
+        "${BIN_DIR}/zeek-node-health" || true
+        last_cron="${now}"
+    fi
+
+    if [[ "${CFG[ZEEK_INTEL_SYNC]}" == yes ]] && (( now - last_intel >= INTEL_INTERVAL )); then
+        if "${BIN_DIR}/zeek-node-intel-sync"; then
+            last_intel="${now}"
+        else
+            # Retry in an hour rather than a day.
+            last_intel=$(( now - INTEL_INTERVAL + 3600 ))
+        fi
+    fi
+
+    # Sleep in the background so the TERM trap runs at once.
+    sleep 60 &
+    wait $! || true
+done

@@ -1,0 +1,7 @@
+# Test override: run-tests.sh only. Test hosts may not allow 65536 files.
+services:
+  zeek:
+    ulimits: !reset {}
+  # The test manager listens on the host's loopback interface.
+  wazuh-agent:
+    network_mode: host

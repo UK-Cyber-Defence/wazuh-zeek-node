@@ -1,0 +1,241 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034  # constants and functions used by the scripts that source this file
+# =============================================================================
+#  UK Cyber Defence - Zeek node: shared shell functions
+# -----------------------------------------------------------------------------
+#  Sourced by the scripts in bin/. Loads and validates the node configuration
+#  from the environment and, on bare metal, /etc/zeek-node/zeek-node.conf.
+#
+#  The configuration file is parsed, never sourced: only the keys listed in
+#  CONFIG_KEYS are accepted and values are taken literally, so nothing in the
+#  file can run as code. Environment variables take precedence over the file;
+#  an empty value means the default.
+# =============================================================================
+
+readonly ZEEK_PREFIX="/opt/zeek"
+readonly NODE_PREFIX="/opt/zeek-node"
+readonly NODE_STATE_DIR="/var/lib/zeek-node"
+readonly NODE_CONFIG_FILE="${ZEEK_NODE_CONFIG:-/etc/zeek-node/zeek-node.conf}"
+readonly ZEEK_NODE_ETC="${ZEEK_PREFIX}/etc/zeek-node"
+readonly HEALTH_LOG="${ZEEK_PREFIX}/logs/zeek_health.log"
+
+# Every configuration key, with its default.
+declare -A CONFIG_DEFAULTS=(
+    [ZEEK_INTERFACES]=""
+    [ZEEK_WORKERS_PER_INTERFACE]="auto"
+    [ZEEK_LOCAL_NETS]="10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+    [ZEEK_LOCAL_ZONES]=""
+    [ZEEK_SENSOR_NAME]=""
+    [ZEEK_CLIENT]=""
+    [ZEEK_LOG_RETENTION_DAYS]="30"
+    [ZEEK_CAPTURE_FILTER]=""
+    [ZEEK_AF_PACKET_BUFFER_MB]="128"
+    [ZEEK_NIC_TUNING]="yes"
+    [ZEEK_SHIP_REJECTED]="no"
+    [ZEEK_SCAN_IGNORE]=""
+    [ZEEK_INTEL_SYNC]="yes"
+    [ZEEK_INTEL_BASE_URL]="https://raw.githubusercontent.com/UK-Cyber-Defence/wazuh/main/lists"
+    [WAZUH_MANAGER]="xdr.hedsec.cyber-defence.io"
+    [WAZUH_MANAGER_PORT]="1514"
+    [WAZUH_REGISTRATION_SERVER]=""
+    [WAZUH_REGISTRATION_PORT]="1515"
+    [WAZUH_REGISTRATION_PASSWORD_FILE]="/etc/zeek-node/wazuh-registration.pass"
+    [WAZUH_MANAGER_CA_FILE]=""
+    [WAZUH_AGENT_NAME]=""
+    [WAZUH_AGENT_GROUPS]=""
+    [WAZUH_LOGS]="notice intel conn_wazuh files_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter"
+    [WAZUH_EPS]="500"
+    [WAZUH_HOST_MONITORING]="yes"
+)
+
+# Zeek logs the agent may ship (WAZUH_LOGS must be a subset).
+readonly SHIPPABLE_LOGS="notice intel conn conn_wazuh files files_wazuh dns http ssl x509 ssh ftp snmp rdp software smb_mapping smb_files kerberos ntlm dce_rpc dhcp weird capture_loss reporter known_hosts known_services"
+
+# Intel lists converted by zeek-node-intel-sync (see lib/intel-lists.conf).
+readonly INTEL_LISTS_FILE="${NODE_PREFIX}/lib/intel-lists.conf"
+
+# Print the intel list table without comments: name path type, one per line.
+intel_lists() {
+    local f="${INTEL_LISTS_FILE}"
+    [[ -f "${f}" ]] || f="$(dirname -- "${BASH_SOURCE[0]}")/intel-lists.conf"
+    grep -Ev '^[[:space:]]*(#|$)' -- "${f}"
+}
+
+# ------------------------------------------------------------------ logging --
+ts()   { date -u '+%Y-%m-%dT%H:%M:%SZ'; }
+log()  { printf '%s [%s] %s\n' "$(ts)" "${SCRIPT_NAME:-zeek-node}" "$*" >&2; }
+die()  { log "ERROR: $*"; exit 1; }
+
+# ------------------------------------------------------------ configuration --
+_config_file_is_safe() {   # $1 = file
+    local f=$1 owner mode
+    owner="$(stat -c '%u' -- "${f}")"
+    mode="$(stat -c '%a' -- "${f}")"
+    [[ "${owner}" == 0 ]] || { log "refusing ${f}: not owned by root"; return 1; }
+    (( (8#${mode} & 8#022) == 0 )) || { log "refusing ${f}: writable by group or others (mode ${mode})"; return 1; }
+    [[ ! -L "${f}" ]] || { log "refusing ${f}: is a symlink"; return 1; }
+}
+
+load_config() {
+    local key line value file_value
+    declare -gA CFG=()
+    declare -A FILE_VALUES=()
+
+    if [[ -f "${NODE_CONFIG_FILE}" ]]; then
+        _config_file_is_safe "${NODE_CONFIG_FILE}" || die "unsafe configuration file"
+        local n=0
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            n=$((n + 1))
+            line="${line%$'\r'}"
+            [[ "${line}" =~ ^[[:space:]]*(#|$) ]] && continue
+            if [[ ! "${line}" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]]; then
+                die "${NODE_CONFIG_FILE}:${n}: expected KEY=value"
+            fi
+            key="${BASH_REMATCH[1]}"
+            value="${BASH_REMATCH[2]}"
+            [[ -v "CONFIG_DEFAULTS[${key}]" ]] || die "${NODE_CONFIG_FILE}:${n}: unknown key ${key}"
+            # Strip one pair of matching surrounding quotes; nothing is expanded.
+            if [[ "${value}" =~ ^\"(.*)\"$ || "${value}" =~ ^\'(.*)\'$ ]]; then
+                value="${BASH_REMATCH[1]}"
+            fi
+            FILE_VALUES["${key}"]="${value}"
+        done < "${NODE_CONFIG_FILE}"
+    fi
+
+    # An empty value, from either source, means "use the default".
+    for key in "${!CONFIG_DEFAULTS[@]}"; do
+        file_value="${FILE_VALUES[${key}]-}"
+        if [[ -n "${!key-}" ]]; then
+            CFG["${key}"]="${!key}"
+        elif [[ -n "${file_value}" ]]; then
+            CFG["${key}"]="${file_value}"
+        else
+            CFG["${key}"]="${CONFIG_DEFAULTS[${key}]}"
+        fi
+    done
+
+    # Derived defaults.
+    [[ -n "${CFG[ZEEK_SENSOR_NAME]}" ]] || CFG[ZEEK_SENSOR_NAME]="$(hostname -s 2>/dev/null || echo zeek-node)"
+    [[ -n "${CFG[WAZUH_AGENT_NAME]}" ]] || CFG[WAZUH_AGENT_NAME]="${CFG[ZEEK_SENSOR_NAME]}"
+    [[ -n "${CFG[WAZUH_REGISTRATION_SERVER]}" ]] || CFG[WAZUH_REGISTRATION_SERVER]="${CFG[WAZUH_MANAGER]}"
+    if [[ -z "${CFG[WAZUH_AGENT_GROUPS]}" ]]; then
+        if [[ -n "${CFG[ZEEK_CLIENT]}" ]]; then
+            CFG[WAZUH_AGENT_GROUPS]="Linux_${CFG[ZEEK_CLIENT]}"
+        else
+            CFG[WAZUH_AGENT_GROUPS]="default"
+        fi
+    fi
+    return 0
+}
+
+# Split a comma- or space-separated list into the array named by $2.
+split_list() {   # $1 = value, $2 = array name
+    local -n _out=$2
+    local IFS=$', \t\n'
+    set -f
+    # shellcheck disable=SC2206  # word splitting on IFS is the intent; globbing is off
+    _out=($1)
+    set +f
+}
+
+# ---------------------------------------------------------------- validation --
+_re_check() {   # $1 = key, $2 = value, $3 = regex, $4 = description
+    [[ "$2" =~ $3 ]] || die "invalid ${1} '${2}': ${4}"
+}
+
+valid_yes_no()  { _re_check "$1" "$2" '^(yes|no)$' "use yes or no"; }
+valid_uint()    { _re_check "$1" "$2" '^[1-9][0-9]{0,8}$' "use a whole number"; }
+valid_port()    { valid_uint "$1" "$2"; (( $2 <= 65535 )) || die "invalid ${1} '${2}': port out of range"; }
+valid_host()    { _re_check "$1" "$2" '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$|^[0-9A-Fa-f:]+$' "use a host name or address"; }
+valid_name()    { _re_check "$1" "$2" '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$' "letters, digits, dot, dash and underscore only"; }
+
+valid_cidr() {  # $1 = key, $2 = value
+    local v=$2
+    if [[ "${v}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})/([0-9]{1,2})$ ]]; then
+        local o
+        for o in 1 2 3 4; do (( BASH_REMATCH[o] <= 255 )) || die "invalid ${1} '${v}'"; done
+        (( BASH_REMATCH[5] <= 32 )) || die "invalid ${1} '${v}'"
+    elif [[ "${v}" =~ ^[0-9A-Fa-f:]+/([0-9]{1,3})$ ]]; then
+        (( BASH_REMATCH[1] <= 128 )) || die "invalid ${1} '${v}'"
+    else
+        die "invalid ${1} '${v}': use CIDR notation such as 10.0.0.0/8"
+    fi
+}
+
+validate_zeek_config() {
+    local -a items
+    local i
+
+    [[ -n "${CFG[ZEEK_INTERFACES]}" ]] || die "ZEEK_INTERFACES is not set: name the capture interface(s)"
+    split_list "${CFG[ZEEK_INTERFACES]}" items
+    for i in "${items[@]}"; do
+        _re_check ZEEK_INTERFACES "${i}" '^[A-Za-z0-9][A-Za-z0-9_.@-]{0,14}$' "not a Linux interface name"
+    done
+
+    [[ "${CFG[ZEEK_WORKERS_PER_INTERFACE]}" == auto ]] || valid_uint ZEEK_WORKERS_PER_INTERFACE "${CFG[ZEEK_WORKERS_PER_INTERFACE]}"
+
+    split_list "${CFG[ZEEK_LOCAL_NETS]}" items
+    (( ${#items[@]} > 0 )) || die "ZEEK_LOCAL_NETS is empty"
+    for i in "${items[@]}"; do valid_cidr ZEEK_LOCAL_NETS "${i}"; done
+
+    split_list "${CFG[ZEEK_SCAN_IGNORE]}" items
+    for i in "${items[@]}"; do valid_cidr ZEEK_SCAN_IGNORE "${i}"; done
+
+    split_list "${CFG[ZEEK_LOCAL_ZONES]}" items
+    for i in "${items[@]}"; do
+        _re_check ZEEK_LOCAL_ZONES "${i}" '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$' "use DNS zone names"
+    done
+
+    valid_name ZEEK_SENSOR_NAME "${CFG[ZEEK_SENSOR_NAME]}"
+    [[ -z "${CFG[ZEEK_CLIENT]}" ]] || _re_check ZEEK_CLIENT "${CFG[ZEEK_CLIENT]}" '^[A-Za-z0-9_-]{1,32}$' "use the client short code"
+    valid_uint ZEEK_LOG_RETENTION_DAYS "${CFG[ZEEK_LOG_RETENTION_DAYS]}"
+    valid_uint ZEEK_AF_PACKET_BUFFER_MB "${CFG[ZEEK_AF_PACKET_BUFFER_MB]}"
+    (( CFG[ZEEK_AF_PACKET_BUFFER_MB] <= 4096 )) || die "ZEEK_AF_PACKET_BUFFER_MB is larger than 4096"
+    valid_yes_no ZEEK_NIC_TUNING "${CFG[ZEEK_NIC_TUNING]}"
+    valid_yes_no ZEEK_SHIP_REJECTED "${CFG[ZEEK_SHIP_REJECTED]}"
+    valid_yes_no ZEEK_INTEL_SYNC "${CFG[ZEEK_INTEL_SYNC]}"
+    _re_check ZEEK_INTEL_BASE_URL "${CFG[ZEEK_INTEL_BASE_URL]}" '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$' "use an https:// URL"
+
+    # The filter is passed to Zeek inside a quoted string.
+    _re_check ZEEK_CAPTURE_FILTER "${CFG[ZEEK_CAPTURE_FILTER]}" '^[A-Za-z0-9 ./:()!&|<>=-]*$' "characters not allowed in a BPF filter here"
+}
+
+validate_wazuh_config() {
+    local -a items
+    local i
+    valid_host WAZUH_MANAGER "${CFG[WAZUH_MANAGER]}"
+    valid_host WAZUH_REGISTRATION_SERVER "${CFG[WAZUH_REGISTRATION_SERVER]}"
+    valid_port WAZUH_MANAGER_PORT "${CFG[WAZUH_MANAGER_PORT]}"
+    valid_port WAZUH_REGISTRATION_PORT "${CFG[WAZUH_REGISTRATION_PORT]}"
+    valid_name WAZUH_AGENT_NAME "${CFG[WAZUH_AGENT_NAME]}"
+    [[ "${CFG[WAZUH_AGENT_NAME]}" != .* ]] || die "WAZUH_AGENT_NAME must not start with a dot"
+    _re_check WAZUH_AGENT_GROUPS "${CFG[WAZUH_AGENT_GROUPS]}" '^[A-Za-z0-9_.-]{1,255}(,[A-Za-z0-9_.-]{1,255})*$' "comma-separated group names"
+    valid_uint WAZUH_EPS "${CFG[WAZUH_EPS]}"
+    (( CFG[WAZUH_EPS] <= 1000 )) || die "WAZUH_EPS above 1000 is not supported by the agent"
+    valid_yes_no WAZUH_HOST_MONITORING "${CFG[WAZUH_HOST_MONITORING]}"
+    _re_check WAZUH_REGISTRATION_PASSWORD_FILE "${CFG[WAZUH_REGISTRATION_PASSWORD_FILE]}" '^/[A-Za-z0-9._/-]+$' "use an absolute path"
+    [[ -z "${CFG[WAZUH_MANAGER_CA_FILE]}" ]] || _re_check WAZUH_MANAGER_CA_FILE "${CFG[WAZUH_MANAGER_CA_FILE]}" '^/[A-Za-z0-9._/-]+$' "use an absolute path"
+
+    split_list "${CFG[WAZUH_LOGS]}" items
+    (( ${#items[@]} > 0 )) || die "WAZUH_LOGS is empty"
+    for i in "${items[@]}"; do
+        [[ " ${SHIPPABLE_LOGS} " == *" ${i} "* ]] || die "WAZUH_LOGS: '${i}' is not a log this node can ship (${SHIPPABLE_LOGS})"
+    done
+}
+
+# Write stdin to $1 atomically with owner $2 and mode $3, only if it changed.
+# Returns 0 if the file was changed, 1 if it was already up to date.
+write_file() {   # $1 = path, $2 = owner:group, $3 = mode
+    local dst=$1 owner=$2 mode=$3 tmp
+    tmp="$(mktemp --tmpdir="$(dirname -- "${dst}")" .zeek-node.XXXXXX)"
+    cat > "${tmp}"
+    chown "${owner}" "${tmp}"
+    chmod "${mode}" "${tmp}"
+    if [[ -f "${dst}" ]] && cmp -s -- "${tmp}" "${dst}" &&
+       [[ "$(stat -c '%U:%G %a' -- "${dst}")" == "$(stat -c '%U:%G %a' -- "${tmp}")" ]]; then
+        rm -f -- "${tmp}"
+        return 1
+    fi
+    mv -f -- "${tmp}" "${dst}"
+    return 0
+}
