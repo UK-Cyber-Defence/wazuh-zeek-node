@@ -35,6 +35,9 @@ declare -A CONFIG_DEFAULTS=(
     [ZEEK_SCAN_IGNORE]=""
     [ZEEK_ALLOWED_SERVICE_DOMAINS]=""
     [ZEEK_DHCP_SERVERS]=""
+    [ZEEK_FIRST_SEEN]="yes"
+    [ZEEK_FIRST_SEEN_LEARN_DAYS]="7"
+    [ZEEK_OT_NETS]=""
     [ZEEK_INTEL_SYNC]="yes"
     [ZEEK_INTEL_BASE_URL]="https://raw.githubusercontent.com/UK-Cyber-Defence/wazuh/main/lists"
     [ZEEK_ICS]="no"
@@ -47,9 +50,22 @@ declare -A CONFIG_DEFAULTS=(
     [WAZUH_MANAGER_CA_FILE]=""
     [WAZUH_AGENT_NAME]=""
     [WAZUH_AGENT_GROUPS]=""
-    [WAZUH_LOGS]="notice intel conn_wazuh files_wazuh ics_wazuh kerberos_wazuh ntlm_wazuh dce_rpc_wazuh smb_files_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter"
+    [WAZUH_LOGS]="default"
     [WAZUH_EPS]="500"
     [WAZUH_HOST_MONITORING]="yes"
+)
+
+# The Zeek logs shipped by default: what the word "default" in WAZUH_LOGS
+# stands for. New logs added here reach every sensor whose WAZUH_LOGS
+# contains "default" when it is upgraded.
+readonly DEFAULT_WAZUH_LOGS="notice intel conn_wazuh files_wazuh ics_wazuh kerberos_wazuh ntlm_wazuh dce_rpc_wazuh smb_files_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter"
+
+# Earlier releases wrote their default list into the configuration file.
+# A WAZUH_LOGS that still holds one of them exactly was never changed by
+# hand, so it is read as "default" and follows the current defaults.
+readonly -a PREVIOUS_DEFAULT_WAZUH_LOGS=(
+    "notice intel conn_wazuh files_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter"
+    "notice intel conn_wazuh files_wazuh ics_wazuh dns http ssl ssh ftp snmp rdp software smb_mapping capture_loss reporter"
 )
 
 # Zeek logs the agent may ship (WAZUH_LOGS must be a subset).
@@ -159,6 +175,45 @@ split_list() {   # $1 = value, $2 = array name
     set +f
 }
 
+# The logs to ship, from WAZUH_LOGS, into the array named $1 (in order,
+# without repeats). "default" stands for DEFAULT_WAZUH_LOGS, a name adds a
+# log and "-name" drops one, read from left to right: for example
+# "default modbus -software". An earlier release's default list counts as
+# "default". Sets WAZUH_LOGS_EXPLICIT=1 when the value does not use the
+# defaults at all.
+WAZUH_LOGS_EXPLICIT=0
+wazuh_logs() {   # $1 = array name
+    # The callers set IFS to newline and tab; the lists here are joined and
+    # compared with spaces. Local names carry a prefix so that the caller's
+    # array (the nameref target) is never shadowed.
+    local IFS=' '
+    local -n _wl_out=$1
+    local -a _wl_items _wl_defaults _wl_kept
+    local _wl_i _wl_d _wl_p _wl_uses_default=0
+    split_list "${CFG[WAZUH_LOGS]}" _wl_items
+    split_list "${DEFAULT_WAZUH_LOGS}" _wl_defaults
+    for _wl_p in "${PREVIOUS_DEFAULT_WAZUH_LOGS[@]}"; do
+        [[ "${_wl_items[*]}" == "${_wl_p}" ]] && _wl_items=(default)
+    done
+    _wl_out=()
+    for _wl_i in "${_wl_items[@]}"; do
+        case "${_wl_i}" in
+            default)
+                _wl_uses_default=1
+                for _wl_d in "${_wl_defaults[@]}"; do
+                    [[ " ${_wl_out[*]} " == *" ${_wl_d} "* ]] || _wl_out+=("${_wl_d}")
+                done ;;
+            -*)
+                _wl_kept=()
+                for _wl_d in "${_wl_out[@]}"; do [[ "${_wl_d}" == "${_wl_i#-}" ]] || _wl_kept+=("${_wl_d}"); done
+                _wl_out=("${_wl_kept[@]}") ;;
+            *)
+                [[ " ${_wl_out[*]} " == *" ${_wl_i} "* ]] || _wl_out+=("${_wl_i}") ;;
+        esac
+    done
+    WAZUH_LOGS_EXPLICIT=$(( ! _wl_uses_default ))
+}
+
 # ---------------------------------------------------------------- validation --
 _re_check() {   # $1 = key, $2 = value, $3 = regex, $4 = description
     [[ "$2" =~ $3 ]] || die "invalid ${1} '${2}': ${4}"
@@ -217,6 +272,11 @@ validate_zeek_config() {
     for i in "${items[@]}"; do valid_domain ZEEK_ALLOWED_SERVICE_DOMAINS "${i}"; done
     split_list "${CFG[ZEEK_DHCP_SERVERS]}" items
     for i in "${items[@]}"; do valid_addr ZEEK_DHCP_SERVERS "${i}"; done
+    valid_yes_no ZEEK_FIRST_SEEN "${CFG[ZEEK_FIRST_SEEN]}"
+    _re_check ZEEK_FIRST_SEEN_LEARN_DAYS "${CFG[ZEEK_FIRST_SEEN_LEARN_DAYS]}" '^[0-9]{1,3}$' "use a number of days, 0 or more"
+    (( 10#${CFG[ZEEK_FIRST_SEEN_LEARN_DAYS]} <= 365 )) || die "ZEEK_FIRST_SEEN_LEARN_DAYS is longer than a year"
+    split_list "${CFG[ZEEK_OT_NETS]}" items
+    for i in "${items[@]}"; do valid_cidr ZEEK_OT_NETS "${i}"; done
 
     split_list "${CFG[ZEEK_LOCAL_ZONES]}" items
     for i in "${items[@]}"; do
@@ -257,10 +317,12 @@ validate_wazuh_config() {
     [[ -z "${CFG[WAZUH_MANAGER_CA_FILE]}" ]] || _re_check WAZUH_MANAGER_CA_FILE "${CFG[WAZUH_MANAGER_CA_FILE]}" '^/[A-Za-z0-9._/-]+$' "use an absolute path"
 
     split_list "${CFG[WAZUH_LOGS]}" items
-    (( ${#items[@]} > 0 )) || die "WAZUH_LOGS is empty"
     for i in "${items[@]}"; do
-        [[ " ${SHIPPABLE_LOGS} " == *" ${i} "* ]] || die "WAZUH_LOGS: '${i}' is not a log this node can ship (${SHIPPABLE_LOGS})"
+        [[ "${i}" == default ]] && continue
+        [[ " ${SHIPPABLE_LOGS} " == *" ${i#-} "* ]] || die "WAZUH_LOGS: '${i#-}' is not a log this node can ship (default ${SHIPPABLE_LOGS})"
     done
+    wazuh_logs items
+    (( ${#items[@]} > 0 )) || die "WAZUH_LOGS ships no logs"
 }
 
 # Write stdin to $1 atomically with owner $2 and mode $3, only if it changed.

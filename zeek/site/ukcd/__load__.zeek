@@ -13,4 +13,5 @@
 @load ./intel
 @load ./services
 @load ./protocols
+@load ./first-seen
 @load-sigs ./mining

@@ -33,7 +33,7 @@ current="${ZEEK_PREFIX}/logs/current"
 [[ -d "${current}" ]] || die "${current} does not exist: is Zeek running?"
 
 declare -a LOGS
-split_list "${CFG[WAZUH_LOGS]}" LOGS
+wazuh_logs LOGS
 created=0
 for l in "${LOGS[@]}"; do
     f="${current}/${l}.log"

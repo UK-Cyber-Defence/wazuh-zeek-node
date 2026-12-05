@@ -42,9 +42,20 @@ packets = []
 clock = [1764900000.0]
 
 
-def emit(pkt):
+def mac_of(ip):
+    """A fixed, locally administered MAC address for a test host."""
+    return "02:00:" + ":".join(f"{int(o):02x}" for o in ip.split("."))
+
+
+def emit(pkt, src_mac=None):
+    """Add a frame. The Ethernet addresses are set here: left to scapy they
+    would be taken from the interfaces and ARP table of the machine that
+    generates the capture, and so differ from one run to the next."""
     clock[0] += 0.001
-    frame = Ether() / pkt
+    ip = pkt[IP]
+    broadcast = ip.dst == "255.255.255.255"
+    frame = Ether(src=src_mac or mac_of(ip.src),
+                  dst="ff:ff:ff:ff:ff:ff" if broadcast else mac_of(ip.dst)) / pkt
     frame.time = clock[0]
     packets.append(frame)
 
@@ -325,7 +336,8 @@ def main(out):
     # --- A DHCP offer from a host that is not a listed DHCP server.
     mac = bytes.fromhex("020000aabbcc")
     emit(IP(src="0.0.0.0", dst="255.255.255.255") / UDP(sport=68, dport=67) /
-         BOOTP(op=1, xid=0x5a5a0001, chaddr=mac) / DHCP(options=[("message-type", "discover"), "end"]))
+         BOOTP(op=1, xid=0x5a5a0001, chaddr=mac) / DHCP(options=[("message-type", "discover"), "end"]),
+         src_mac="02:00:00:aa:bb:cc")
     emit(IP(src=ROGUE_DHCP, dst="255.255.255.255") / UDP(sport=67, dport=68) /
          BOOTP(op=2, xid=0x5a5a0001, yiaddr="192.168.10.150", siaddr=ROGUE_DHCP, chaddr=mac) /
          DHCP(options=[("message-type", "offer"), ("server_id", ROGUE_DHCP), ("subnet_mask", "255.255.255.0"), "end"]))
@@ -333,6 +345,15 @@ def main(out):
     # Advance the clock so SumStats epochs and the conn timeouts complete.
     clock[0] += 900
     emit(IP(src=CLIENT, dst=RESOLVER) / ICMP())
+
+    # Tail guard. Replayed on to a live interface, the last frames of a
+    # capture are sometimes never delivered (seen on GitHub's amd64 runners,
+    # where the DHCP offer above, then the last frame but one, went missing
+    # in about two runs in three). Nothing depends on these pings, so losing
+    # the tail costs nothing.
+    for seq in range(40):
+        emit(IP(src=CLIENT, dst=SERVER) / ICMP(type=8, id=0x5a5a, seq=seq) / Raw(b"tail guard"))
+        emit(IP(src=SERVER, dst=CLIENT) / ICMP(type=0, id=0x5a5a, seq=seq) / Raw(b"tail guard"))
 
     wrpcap(out, packets)
 
