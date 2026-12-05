@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  UK Cyber Defence - Zeek node: install the ICS protocol parsers
+# -----------------------------------------------------------------------------
+#  Usage : zeek-node-ics-install [--check]
+#
+#  Builds and installs the CISA ICSNPP parsers listed in
+#  lib/ics-packages.conf with zkg, each at its pinned commit, checks that
+#  Zeek loads them, and records what was installed in
+#  /opt/zeek-node/ics-installed. Needs the Zeek development packages, zkg, a
+#  C++ compiler, CMake and git (install.sh and the Docker build provide
+#  them), and HTTPS access to github.com. Run as root; Zeek never runs the
+#  build.
+#
+#  --check reports whether every pinned parser is installed at its pinned
+#  commit (exit 0) or not (exit 1). It needs neither zkg nor the network,
+#  so it also works in the Docker image, which carries no build tools.
+# =============================================================================
+
+set -Eeuo pipefail
+IFS=$'\n\t'
+umask 022
+export LC_ALL=C PATH=/opt/zeek/bin:/usr/sbin:/usr/bin:/sbin:/bin
+declare -rx SCRIPT_NAME="zeek-node-ics-install"
+
+# shellcheck source=../lib/common.sh
+source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+
+CHECK_ONLY=0
+case "${1:-}" in
+    --check) CHECK_ONLY=1 ;;
+    "") ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown option: $1" ;;
+esac
+
+readonly ZKG="${ZEEK_PREFIX}/bin/zkg"
+readonly INSTALLED="${NODE_PREFIX}/ics-installed"
+readonly SCRIPT_DIR="${ZEEK_PREFIX}/share/zeek/site/packages"
+
+# Git must not prompt, read system configuration or use any transport but HTTPS.
+export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=https
+
+zkg_version() {   # $1 = package name; prints the commit zkg has installed
+    "${ZKG}" list installed 2>/dev/null |
+        awk -v p="$1" '{ n = $1; sub(/.*\//, "", n) } n == p { v = $3; gsub(/[()]/, "", v); print v; exit }'
+}
+
+# Every pinned parser must be recorded at its commit and its scripts present.
+check_installed() {
+    local name commit _ ok=0
+    [[ -f "${INSTALLED}" ]] || { log "no ICS parsers are installed (${INSTALLED} is missing)"; return 1; }
+    while IFS=' ' read -r name commit _; do
+        if ! grep -qxF -- "${name} ${commit}" "${INSTALLED}" || [[ ! -d "${SCRIPT_DIR}/${name}" ]]; then
+            log "${name} is not installed at ${commit}"
+            ok=1
+        fi
+    done < <(ics_packages)
+    return "${ok}"
+}
+
+main() {
+    (( EUID == 0 )) || die "run as root"
+
+    # Validate the whole list here, in this shell: the loops below read it
+    # through a process substitution, where a refusal could not stop them.
+    ics_packages >/dev/null
+
+    if (( CHECK_ONLY )); then
+        check_installed || return 1
+        log "all ICS parsers are installed at their pinned commits"
+        return 0
+    fi
+
+    [[ -x "${ZKG}" ]] || die "zkg is not installed (the zeek-<series>-zkg package)"
+
+    # The packaged zkg keeps its configuration in ${ZEEK_PREFIX}/etc/zkg and
+    # creates it group-writable by zeek. zkg runs as root and builds what that
+    # file points at, so it must be writable by root alone.
+    local zkg_conf="${ZEEK_PREFIX}/etc/zkg/config"
+    [[ -s "${zkg_conf}" ]] || "${ZKG}" autoconfig --force >/dev/null
+    [[ -s "${zkg_conf}" ]] || die "zkg did not write ${zkg_conf}"
+    chown root:root "${ZEEK_PREFIX}/etc/zkg" "${zkg_conf}"
+    chmod 0755 "${ZEEK_PREFIX}/etc/zkg"
+    chmod 0644 "${zkg_conf}"
+
+    local name commit url have
+    while IFS=' ' read -r name commit url; do
+        have="$(zkg_version "${name}")"
+        if [[ "${have}" == "${commit}" ]]; then
+            log "${name} is already at ${commit}"
+            continue
+        fi
+        log "building ${name} at ${commit}"
+        "${ZKG}" install --force --skiptests --version "${commit}" "${url}" ||
+            die "${name} failed to build; see the zkg output above"
+    done < <(ics_packages)
+
+    # Record what zkg reports, not what was asked for.
+    local tmp
+    tmp="$(mktemp)"
+    while IFS=' ' read -r name commit _; do
+        have="$(zkg_version "${name}")"
+        [[ "${have}" == "${commit}" ]] || { rm -f -- "${tmp}"; die "${name} is at '${have}', not ${commit}"; }
+        printf '%s %s\n' "${name}" "${commit}" >> "${tmp}"
+    done < <(ics_packages)
+
+    # Every parser must load and the scripts must parse before Zeek uses them.
+    "${ZEEK_PREFIX}/bin/zeek" -N | grep -q 'ICSNPP' || { rm -f -- "${tmp}"; die "Zeek does not list the ICSNPP plugins"; }
+    "${ZEEK_PREFIX}/bin/zeek" -a packages || { rm -f -- "${tmp}"; die "the installed parser scripts do not load"; }
+
+    install -d -m 0755 -o root -g root "${NODE_PREFIX}"
+    install -m 0644 -o root -g root "${tmp}" "${INSTALLED}"
+    rm -f -- "${tmp}"
+    log "ICS parsers installed: $(wc -l < "${INSTALLED}")"
+}
+
+main "$@"

@@ -23,6 +23,7 @@ CLIENT = "192.168.10.50"
 SERVER = "192.168.10.10"
 RESOLVER = "192.168.10.2"
 INTERNET = "52.84.0.10"                          # an ordinary internet server
+PLC = "192.168.10.20"                            # a Modbus/TCP controller
 ATTACKER = "45.141.233.34"                       # lists/hive/hive-attacker-ips
 MALICIOUS_IP = "196.251.85.62"                   # lists/malicious-ioc/malicious-ip
 MALICIOUS_DOMAIN = "instagram.archive.com.im"    # lists/malicious-ioc/malicious-domains
@@ -129,6 +130,18 @@ def main(out):
     emit(IP(src=CLIENT, dst=SERVER) / UDP(sport=55000, dport=161) / pdu)
     emit(IP(src=SERVER, dst=CLIENT) / UDP(sport=161, dport=55000) /
          SNMP(community="public", PDU=SNMPget(varbindlist=[SNMPvarbind(oid=ASN1_OID("1.3.6.1.2.1.1.1.0"))])))
+
+    # --- Modbus/TCP: an internal host that is not an approved ICS host writes a
+    # --- holding register and tries an unsupported function (exception), and
+    # --- an internet host reads the device identification.
+    tcp_session(CLIENT, 56000, PLC, 502,
+                client_payloads=[bytes.fromhex("0001000000060106000100ff"),
+                                 bytes.fromhex("0002000000020141")],
+                server_payloads=[bytes.fromhex("0001000000060106000100ff"),
+                                 bytes.fromhex("00020000000301c101")])
+    tcp_session(ATTACKER, 56001, PLC, 502,
+                client_payloads=[bytes.fromhex("000300000005012b0e0100")],
+                server_payloads=[bytes.fromhex("00030000000301ab01")])
 
     # Advance the clock so SumStats epochs and the conn timeouts complete.
     clock[0] += 900

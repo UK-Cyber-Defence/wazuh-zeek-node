@@ -21,7 +21,8 @@ jobs:
         run: |
           shellcheck -x install.sh uninstall.sh lib/common.sh tests/run-tests.sh \
             bin/zeek-node-configure bin/zeek-node-health bin/zeek-node-nic-tune bin/zeek-node-run \
-            bin/zeek-node-supervise bin/zeek-node-touch-logs bin/wazuh-agent-configure bin/wazuh-agent-run
+            bin/zeek-node-supervise bin/zeek-node-touch-logs bin/zeek-node-ics-install \
+            bin/wazuh-agent-configure bin/wazuh-agent-run
       - name: python
         run: python3 -m py_compile bin/zeek-node-intel-sync tests/gen-test-pcap.py
       - name: systemd units
@@ -45,8 +46,11 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q tcpreplay python3-scapy iproute2
+      # The ICS parsers take longer to compile than this job allows; the
+      # ics-parsers job builds them. The ICS rules are still tested here
+      # through Zeek's own Modbus analyser.
       - name: Build, deploy, replay and check alerts
-        run: sudo tests/run-tests.sh "$GITHUB_WORKSPACE/wazuh-ruleset"
+        run: sudo env ICS_PARSERS=no tests/run-tests.sh "$GITHUB_WORKSPACE/wazuh-ruleset"
       - name: Keep the alerts
         if: always()
         uses: actions/upload-artifact@v4
@@ -54,3 +58,14 @@ jobs:
           name: alerts
           path: tests/out/alerts.json
           if-no-files-found: ignore
+
+  ics-parsers:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      # The image build compiles every pinned ICSNPP parser, then checks that
+      # each is installed at its pinned commit and that Zeek loads them.
+      - name: Build the Zeek image with the ICS parsers
+        run: docker build --build-arg ICS_PARSERS=yes -f docker/zeek/Dockerfile -t ukcd/zeek-node-zeek:ics-test .

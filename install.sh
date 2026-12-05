@@ -29,8 +29,10 @@
 #    3. installs Zeek and zeekctl for the series, and the Wazuh agent at the
 #       pinned version, held so unattended upgrades cannot move it
 #    4. creates the zeek user and installs the sensor scripts and units
-#    5. validates the configuration, writes the Zeek and agent configuration
-#    6. starts Zeek, then the agent, and enables the health and intel timers
+#    5. with ZEEK_ICS=yes, installs the Zeek development packages and builds
+#       the pinned CISA ICSNPP parsers (zeek-node-ics-install)
+#    6. validates the configuration, writes the Zeek and agent configuration
+#    7. starts Zeek, then the agent, and enables the health and intel timers
 # =============================================================================
 
 set -Eeuo pipefail
@@ -162,7 +164,8 @@ install_files() {
 
     install -d -m 0755 -o root -g root "${NODE_PREFIX}" "${NODE_PREFIX}/bin" "${NODE_PREFIX}/lib"
     install -m 0755 -o root -g root "${SRC_DIR}"/bin/zeek-node-* "${SRC_DIR}"/bin/wazuh-agent-configure "${NODE_PREFIX}/bin/"
-    install -m 0644 -o root -g root "${SRC_DIR}/lib/common.sh" "${SRC_DIR}/lib/intel-lists.conf" "${NODE_PREFIX}/lib/"
+    install -m 0644 -o root -g root "${SRC_DIR}/lib/common.sh" "${SRC_DIR}/lib/intel-lists.conf" \
+        "${SRC_DIR}/lib/ics-packages.conf" "${NODE_PREFIX}/lib/"
     rm -f "${NODE_PREFIX}/bin/zeek-node-run" "${NODE_PREFIX}/bin/zeek-node-supervise"   # container only
 
     install -d -m 0755 -o root -g root "${ZEEK_PREFIX}/share/zeek/site/ukcd"
@@ -182,6 +185,16 @@ install_files() {
     install -m 0644 "${SRC_DIR}/systemd/wazuh-agent-zeek-node.conf" /etc/systemd/system/wazuh-agent.service.d/zeek-node.conf
     install -m 0644 "${SRC_DIR}/systemd/zeek-node.logrotate" /etc/logrotate.d/zeek-node
     systemctl daemon-reload
+}
+
+# ------------------------------------------------------------ ICS parsers --
+install_ics() {
+    grep -Eq '^ZEEK_ICS=("|'\'')?yes' "${CONFIG_FILE}" || return 0
+    log "ZEEK_ICS=yes: installing the Zeek development packages and building the ICS parsers"
+    apt-get install -y -q --no-install-recommends \
+        "zeek-${ZEEK_SERIES}-core-dev" "zeek-${ZEEK_SERIES}-spicy-dev" "zeek-${ZEEK_SERIES}-zkg" \
+        cmake make g++ git libpcap-dev libssl-dev zlib1g-dev
+    "${NODE_PREFIX}/bin/zeek-node-ics-install" 2>&1 | tee -a "${LOG_FILE}" >&2
 }
 
 # ------------------------------------------------------------ firewall --
@@ -255,6 +268,7 @@ main() {
     ensure_config
     install_packages
     install_files
+    install_ics
     configure_firewall
     configure
     start_services
