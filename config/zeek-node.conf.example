@@ -68,6 +68,26 @@ ZEEK_ALLOWED_SERVICE_DOMAINS=
 # other host answering DHCP requests is reported as a rogue DHCP server.
 ZEEK_DHCP_SERVERS=
 
+# Site roles. The rules on the managers grade an event by what the hosts
+# involved are at this site, and the sensor writes that on each record
+# (ics_src_role, orig_dc, resp_dc, resp_approved). Each setting is a
+# comma-separated list of addresses, or networks in CIDR notation.
+#
+# Domain controllers. Fill this in before the sensor goes live on a Windows
+# network: replication between domain controllers is reported as DCSync
+# unless both are listed.
+ZEEK_DOMAIN_CONTROLLERS=
+# SCADA servers, HMIs, historians and other hosts that write to and operate
+# the process all day: their writes and commands are routine.
+ZEEK_ICS_MASTERS=
+# Engineering workstations that program, start, stop and configure
+# controllers: their changes are recorded, not raised as attacks.
+ZEEK_ICS_ENGINEERING=
+# Internal hosts that are meant to be reached from the internet on an
+# administrative port, such as an SSH bastion or VPN concentrator. Every
+# other such connection alerts.
+ZEEK_APPROVED_INBOUND_HOSTS=
+
 # First sightings, remembered across restarts in
 # /var/lib/zeek-node/state/first-seen.sqlite: the first time two hosts
 # talk over an industrial service, and the first time a host sends a

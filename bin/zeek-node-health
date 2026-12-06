@@ -64,10 +64,10 @@ elif (( disk_pct >= DISK_WARN_PCT )); then
     status="degraded"; rc=1; message="log disk ${disk_pct}% full"
 fi
 
-line="$(printf '{"ts":"%s","_path":"zeek_health","_sensor":"%s",%s"health":"%s","nodes_running":%d,"nodes_total":%d,"crashed":"%s","disk_used_pct":%d,"message":"%s"}' \
+line="$(printf '{"ts":"%s","_path":"zeek_health","_sensor":"%s",%s"version":"%s","health":"%s","nodes_running":%d,"nodes_total":%d,"crashed":"%s","disk_used_pct":%d,"message":"%s"}' \
     "$(ts)" "$(json_escape "${CFG[ZEEK_SENSOR_NAME]}")" \
     "${CFG[ZEEK_CLIENT]:+\"_client\":\"$(json_escape "${CFG[ZEEK_CLIENT]}")\",}" \
-    "${status}" "${running}" "${total}" "$(json_escape "${crashed}")" "${disk_pct}" "$(json_escape "${message}")")"
+    "${SENSOR_VERSION}" "${status}" "${running}" "${total}" "$(json_escape "${crashed}")" "${disk_pct}" "$(json_escape "${message}")")"
 
 printf '%s\n' "${line}" > "${STATE_FILE}.tmp" && mv -f -- "${STATE_FILE}.tmp" "${STATE_FILE}"
 

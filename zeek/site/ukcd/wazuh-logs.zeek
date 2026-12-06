@@ -229,6 +229,9 @@ event connection_state_remove(c: connection) &priority=-3
 
 	if ( reason != "" )
 		c$conn$ukcd_reason = reason;
+
+	if ( reason == "inbound_admin_service" )
+		c$conn$resp_approved = yes_no(c$conn$id$resp_h in approved_inbound_hosts);
 	}
 
 global conn_wazuh_policy: Log::PolicyHook;

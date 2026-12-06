@@ -40,12 +40,15 @@ zeek_string() {   # quote a validated value as a Zeek string literal
     printf '"%s"' "$1"
 }
 
-zeek_list() {   # $1 = comma/space list, $2 = "str", "net" or "addr"
+zeek_list() {   # $1 = comma/space list, $2 = "str", "net", "addr" or "hostnet" (addresses and networks, as networks)
     local -a items
     local out="" i sep=""
     split_list "$1" items
     for i in "${items[@]}"; do
         if [[ "$2" == str ]]; then out+="${sep}\"${i}\""
+        elif [[ "$2" == hostnet && "${i}" != */* ]]; then
+            # A single address, written as the network that holds only it.
+            if [[ "${i}" == *:* ]]; then out+="${sep}[${i}]/128"; else out+="${sep}${i}/32"; fi
         elif [[ "$2" == addr ]]; then
             # IPv6 addresses are written [addr] in Zeek.
             if [[ "${i}" == *:* ]]; then out+="${sep}[${i}]"; else out+="${sep}${i}"; fi
@@ -165,6 +168,11 @@ EOF
     [[ -z "${CFG[ZEEK_SCAN_IGNORE]}" ]] || printf 'redef UKCD::scan_ignore += { %s };\n' "$(zeek_list "${CFG[ZEEK_SCAN_IGNORE]}" net)"
     [[ -z "${CFG[ZEEK_ALLOWED_SERVICE_DOMAINS]}" ]] || printf 'redef UKCD::services_allowed += { %s };\n' "$(zeek_list "$(tr '[:upper:]' '[:lower:]' <<< "${CFG[ZEEK_ALLOWED_SERVICE_DOMAINS]}")" str)"
     [[ -z "${CFG[ZEEK_DHCP_SERVERS]}" ]] || printf 'redef UKCD::dhcp_servers += { %s };\n' "$(zeek_list "${CFG[ZEEK_DHCP_SERVERS]}" addr)"
+    # Site roles (zeek/site/ukcd/site-roles.zeek).
+    [[ -z "${CFG[ZEEK_DOMAIN_CONTROLLERS]}" ]] || printf 'redef UKCD::domain_controllers += { %s };\n' "$(zeek_list "${CFG[ZEEK_DOMAIN_CONTROLLERS]}" hostnet)"
+    [[ -z "${CFG[ZEEK_ICS_MASTERS]}" ]] || printf 'redef UKCD::ics_masters += { %s };\n' "$(zeek_list "${CFG[ZEEK_ICS_MASTERS]}" hostnet)"
+    [[ -z "${CFG[ZEEK_ICS_ENGINEERING]}" ]] || printf 'redef UKCD::ics_engineering += { %s };\n' "$(zeek_list "${CFG[ZEEK_ICS_ENGINEERING]}" hostnet)"
+    [[ -z "${CFG[ZEEK_APPROVED_INBOUND_HOSTS]}" ]] || printf 'redef UKCD::approved_inbound_hosts += { %s };\n' "$(zeek_list "${CFG[ZEEK_APPROVED_INBOUND_HOSTS]}" hostnet)"
     printf 'redef UKCD::first_seen = %s;\n' "$( [[ "${CFG[ZEEK_FIRST_SEEN]}" == yes ]] && echo T || echo F )"
     printf 'redef UKCD::first_seen_learning = %d days;\n' "$(( 10#${CFG[ZEEK_FIRST_SEEN_LEARN_DAYS]} ))"
     printf 'redef UKCD::first_seen_forget = %d days;\n' "$(( 10#${CFG[ZEEK_FIRST_SEEN_FORGET_DAYS]} ))"

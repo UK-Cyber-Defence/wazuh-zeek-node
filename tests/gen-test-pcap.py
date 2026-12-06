@@ -37,7 +37,9 @@ BROKER = "192.168.10.22"                         # MQTT broker
 ENG = "192.168.10.60"                            # workstation issuing commands
 IOT = "192.168.10.70"                            # MQTT client
 ROGUE_DHCP = "192.168.10.99"                     # not in ZEEK_DHCP_SERVERS
-DC = "192.168.10.5"                              # the test adds it to zeek-domain-controllers
+DC = "192.168.10.5"                              # the test's ZEEK_DOMAIN_CONTROLLERS
+HMI = "192.168.10.61"                            # the test's ZEEK_ICS_MASTERS
+BASTION = "192.168.10.11"                        # the test's ZEEK_APPROVED_INBOUND_HOSTS
 REALM = "CORP.LOCAL"
 
 packets = []
@@ -243,6 +245,11 @@ def main(out):
         emit(IP(src=ATTACKER, dst=SERVER) / TCP(sport=50000 + p, dport=p, flags="S", seq=1))
         emit(IP(src=SERVER, dst=ATTACKER) / TCP(sport=p, dport=50000 + p, flags="RA", seq=0, ack=2))
 
+    # --- Inbound SSH from the internet to the site's bastion, which the
+    # --- sensor is told is an approved target (site roles).
+    tcp_session(INTERNET, 51700, BASTION, 22,
+                client_payloads=[b"SSH-2.0-OpenSSH_9.6\r\n"], server_payloads=[b"SSH-2.0-OpenSSH_9.6\r\n"])
+
     # --- Inbound RDP from the internet that the server accepted.
     tcp_session(ATTACKER, 51515, SERVER, 3389,
                 client_payloads=[b"\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00"],
@@ -311,6 +318,11 @@ def main(out):
                                  modbus(3, 1, b"\x2b\x0e\x01\x01\x00\x00\x01\x00\x04ACME"),
                                  modbus(4, 1, b"\xc1\x01")])
     tcp_session(ENG, 57001, PLC, 502, client_payloads=[modbus(5, 1, b"\x08\x00\x04\x00\x00")])
+    # The same kind of write from the site's HMI, which the sensor is told is
+    # a master (site roles): the record must say so.
+    tcp_session(HMI, 57020, PLC, 502,
+                client_payloads=[modbus(7, 1, b"\x06\x00\x65\x00\x01")],
+                server_payloads=[modbus(7, 1, b"\x06\x00\x65\x00\x01")])
     # Modbus write from the internet, and to the internet.
     tcp_session(ATTACKER, 57002, PLC, 502,
                 client_payloads=[modbus(6, 1, b"\x05\x00\x0a\xff\x00")],

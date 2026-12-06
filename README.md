@@ -105,6 +105,10 @@ Both deployments read the same keys: on bare metal from `/etc/zeek-node/zeek-nod
 | `ZEEK_SCAN_IGNORE` | | Sources never reported as scanners, such as authorised vulnerability scanners. |
 | `ZEEK_ALLOWED_SERVICE_DOMAINS` | | Domains of remote access tools, tunnelling services and file-sharing sites the client uses legitimately (for example `teamviewer.com`); never reported. |
 | `ZEEK_DHCP_SERVERS` | | The network's DHCP servers. When set, any other host answering DHCP is reported. |
+| `ZEEK_DOMAIN_CONTROLLERS` | | Site role: the domain controllers, as addresses or CIDR networks. Replication between listed controllers is not reported; a print spooler notification sent to one is (PrinterBug). Written on `dce_rpc_wazuh` records as `orig_dc` and `resp_dc`. |
+| `ZEEK_ICS_MASTERS` | | Site role: SCADA servers, HMIs and historians that operate the process routinely. |
+| `ZEEK_ICS_ENGINEERING` | | Site role: engineering workstations that program and configure controllers. |
+| `ZEEK_APPROVED_INBOUND_HOSTS` | | Site role: internal hosts meant to be reached from the internet on an administrative port (a bastion or VPN concentrator). Written on `conn_wazuh` records as `resp_approved`. |
 | `ZEEK_FIRST_SEEN` | `yes` | Report first sightings on industrial networks (see [First sightings](#first-sightings)). |
 | `ZEEK_FIRST_SEEN_LEARN_DAYS` | `7` | Days after the first-seen database is created during which the node learns silently. `0` reports from the start. |
 | `ZEEK_FIRST_SEEN_FORGET_DAYS` | `180` | A sighting not repeated for about this many days is forgotten, and reported if it returns. `0` never forgets. |
@@ -189,7 +193,7 @@ docker build --secret id=build_ca,src=/path/to/ca.pem -f docker/zeek/Dockerfile 
 | `ssh`, `ftp`, `snmp`, `rdp`, `software`, `smb_mapping` | low | Service logins, default SNMP communities, legacy RDP, admin shares, new software. |
 | `capture_loss`, `reporter` | low | Sensor health. |
 
-The full `kerberos`, `ntlm`, `dce_rpc` and `smb_files` logs are busy on Windows networks; the `_wazuh` copies carry only what the rules use, and the rules match either. Fill in the `zeek-domain-controllers` list on the managers before deploying, or replication between domain controllers alerts as DCSync. `conn`, `files`, `x509`, `modbus`, `dnp3`, `mqtt_connect`, `ldap`, `dhcp`, `weird`, `known_hosts` and `known_services` can be added for investigation but no rule alerts on them.
+The full `kerberos`, `ntlm`, `dce_rpc` and `smb_files` logs are busy on Windows networks; the `_wazuh` copies carry only what the rules use, and the rules match either. Set `ZEEK_DOMAIN_CONTROLLERS` before deploying, or replication between domain controllers alerts as DCSync. `conn`, `files`, `x509`, `modbus`, `dnp3`, `mqtt_connect`, `ldap`, `dhcp`, `weird`, `known_hosts` and `known_services` can be added for investigation but no rule alerts on them.
 
 Earlier releases wrote the whole default list into the configuration file. A `WAZUH_LOGS` that still holds one of those lists exactly is read as `default`. A list written by hand without `default` is used as it stands, and `wazuh-agent-configure` names the default logs it leaves out each time it runs. The sensor's own health line (`/opt/zeek/logs/zeek_health.log`) is always sent.
 
@@ -203,7 +207,7 @@ The rules are in the ruleset repository and are described in its README under *Z
 
 The node also reports remote access tools (150071), tunnelling services (150072), file-sharing sites (150073), cryptocurrency mining (150074), SSH tunnels, SOCKS and IRC to the internet (150005), web attack tools such as sqlmap and Nikto (150026, and 150027 from an internal host), certutil downloads (150028), executables disguised as documents (150044), RDP password guessing (150094), LDAP passwords in clear (150136), SMB version 1 (150137), rogue DHCP servers (150138), registry hive dumps (150113), WMI execution (150114), Kerberos password spraying and account guessing (150123, 150125), coerced authentication (150130 to 150132), PrintNightmare (150133) and Zerologon (150135).
 
-Four seed lists in the ruleset hold each environment's exceptions: `zeek-approved-inbound-hosts` (hosts such as an SSH bastion that may be reached from the internet), `zeek-domain-controllers`, and for industrial networks `zeek-ics-masters` and `zeek-ics-engineering` (below). Declare them on every manager node with the ruleset's `tools/declare-lists.sh` before deploying the rules.
+Some rules grade an event by what the hosts involved are at the site. The sensor holds those site roles in four settings and writes them on each record, so the rules need no list on the manager: `ZEEK_APPROVED_INBOUND_HOSTS` (hosts such as an SSH bastion that may be reached from the internet), `ZEEK_DOMAIN_CONTROLLERS`, and for industrial networks `ZEEK_ICS_MASTERS` and `ZEEK_ICS_ENGINEERING` (below). They are kept on the sensor because clients that share managers would share a manager's lists, and two sites often use the same private addresses.
 
 ## Industrial control systems
 
@@ -225,7 +229,7 @@ Zeek's own Modbus, DNP3 and MQTT analysers always feed the log. With `ZEEK_ICS=y
 
 Some of these parsers log credentials in their own full logs on the sensor (OPC UA user-name tokens, the BACnet device-control password, the ROC Plus login). `ics_wazuh.log` never carries them: it records only that a password was supplied, the user or operator name, and whether the OPC UA channel had no security, so a cleartext sign-in can be reported without the secret leaving the sensor.
 
-The rules in `rules/150200-zeek_ics.xml` grade each operation by who issued it. Two seed lists in the ruleset describe the plant: `zeek-ics-masters` for SCADA servers, HMIs and other hosts that write to and operate the process all day, and `zeek-ics-engineering` for the engineering workstations that program, start, stop and configure controllers. A write from a master is counted but not stored; the same write from any other host is an alert, a stop or a program download from anything but an engineering workstation is a high-severity alert, and any ICS operation from the internet is level 12. Until the two lists are filled in, every write, command and change is treated as coming from an unapproved host, so fill them in before forwarding `ics_wazuh` from a busy plant.
+The rules in `rules/150200-zeek_ics.xml` grade each operation by who issued it. Two of the sensor's settings describe the plant: `ZEEK_ICS_MASTERS` for SCADA servers, HMIs and other hosts that write to and operate the process all day, and `ZEEK_ICS_ENGINEERING` for the engineering workstations that program, start, stop and configure controllers. Each record carries the issuing host's role as `ics_src_role` (`master`, `engineering`, `both` or `none`). A write from a master is counted but not stored; the same write from any other host is an alert, a stop or a program download from anything but an engineering workstation is a high-severity alert, and any ICS operation from the internet is level 12. Until the two settings are filled in, every write, command and change is treated as coming from an unapproved host, so fill them in before forwarding `ics_wazuh` from a busy plant.
 
 ### First sightings
 
@@ -278,6 +282,16 @@ The lists to convert are named in [`lib/intel-lists.conf`](lib/intel-lists.conf)
 | Archived logs | `/opt/zeek/logs/YYYY-MM-DD/` | the `zeek-logs` volume |
 | Refresh intel now | `sudo systemctl start zeek-intel-sync` | `docker compose exec -u zeek zeek /opt/zeek-node/bin/zeek-node-intel-sync` |
 | Apply configuration | `sudo systemctl restart zeek wazuh-agent` | `docker compose up -d --force-recreate` |
+
+**Releases.** Each release is a tag on `main` (`v1.0.0-beta.2`, for example) and a GitHub Release, and `CHANGELOG.md` says what changed in it and what needs doing when updating. Install a release, not whatever `main` holds that day: after cloning, run `git checkout v<version>` with the latest version from the [releases page](https://github.com/UK-Cyber-Defence/wazuh-zeek-node/releases). The version a sensor runs is in `/opt/zeek-node/VERSION` and in the `version` field of every health record, so it can be read on the managers. To update a sensor, read the new release's notes and then:
+
+```bash
+git fetch --tags && git checkout v<version>
+sudo ./install.sh                                   # bare metal
+docker compose build --pull && docker compose up -d  # Docker
+```
+
+While the version carries a `-beta` suffix, settings may still change between releases. Security problems are reported as `SECURITY.md` describes.
 
 The health check reports `ok`, `degraded` (log disk over 90% full) or `down` (a Zeek node not running); the managers alert on the last two (150118, 150119). Zeek patch releases in the 9.0 series arrive with `apt upgrade` on bare metal and with `docker compose build --pull` in Docker. The Wazuh agent version is pinned and held: raise it with `--wazuh-version` (or the `WAZUH_AGENT_VERSION` build argument) only after the managers have been upgraded, because an agent must never be newer than its manager.
 
