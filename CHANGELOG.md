@@ -1,6 +1,6 @@
 # Changelog
 
-Every release of the Zeek node is described here. Versions follow [Semantic Versioning](https://semver.org/): while the version carries a `-beta` suffix the sensor is not yet recommended for general deployment, and settings may still change between releases. Each release is a tag `v<version>` on `main`; the version a sensor runs is in `/opt/zeek-node/VERSION` and in every health record.
+Every release of the Zeek node is described here. Versions follow [Semantic Versioning](https://semver.org/): while the version carries a `-beta` suffix the sensor is not yet recommended for general deployment, and settings may still change between releases. Each release is a tag on `main` named after the version (`1.0.0-beta.3`); the version a sensor runs is in `/opt/zeek-node/VERSION` and in every health record.
 
 ## [1.0.0-beta.3] - 2026-12-06
 

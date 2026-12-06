@@ -1,13 +1,19 @@
 name: release
 
-# Pushing a tag v<version> publishes that version as a GitHub Release. The
-# tag must match the VERSION file at that commit, the commit must be on main,
-# and CHANGELOG.md must have a section for the version: its text becomes the
-# release notes. A version with a suffix (1.0.0-beta.2) is marked pre-release.
+# A tag named after the version (1.0.0-beta.3, with no prefix) publishes that
+# version as a GitHub Release. The tag must match the VERSION file at that
+# commit, the commit must be on main, and CHANGELOG.md must have a section
+# for the version: its text becomes the release notes. A version with a
+# suffix (1.0.0-beta.3) is marked pre-release.
+#
+# The tag may be pushed with git, or made by publishing a release on the
+# GitHub web page. In the second case the release already exists when this
+# runs, and its title, notes and pre-release mark are set from the
+# repository, replacing what was typed on the page.
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["[0-9]+.[0-9]+.[0-9]+*"]
 
 permissions:
   contents: read
@@ -27,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(cat VERSION)"
-          [[ "$GITHUB_REF_NAME" == "v${version}" ]] ||
+          [[ "$GITHUB_REF_NAME" == "$version" ]] ||
             { echo "::error::tag $GITHUB_REF_NAME does not match VERSION ($version)"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
             { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
@@ -41,6 +47,11 @@ jobs:
         run: |
           set -euo pipefail
           version="$(cat VERSION)"
-          flags=(--verify-tag --title "$version" --notes-file "$RUNNER_TEMP/notes.md")
-          [[ "$version" == *-* ]] && flags+=(--prerelease)
-          gh release create "$GITHUB_REF_NAME" "${flags[@]}"
+          prerelease=false
+          [[ "$version" == *-* ]] && prerelease=true
+          flags=(--verify-tag --title "$version" --notes-file "$RUNNER_TEMP/notes.md" "--prerelease=${prerelease}")
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" "${flags[@]}"
+          else
+            gh release create "$GITHUB_REF_NAME" "${flags[@]}"
+          fi
