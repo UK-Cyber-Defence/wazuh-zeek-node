@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  UK Cyber Defence - Zeek node: print the settings Pulse may hold
+# -----------------------------------------------------------------------------
+#  Usage : zeek-node-settings --json
+#
+#  Prints, as one JSON object, the sensor's name, its client and the present
+#  value of every setting in lib/managed-settings.conf, read from the
+#  sensor's own configuration with its defaults applied:
+#
+#    {"sensor_name":"...","client":"...","settings":{"ZEEK_LOCAL_NETS":["10.0.0.0/8"],
+#     "ZEEK_ICS":false,"ZEEK_ICS_REPEAT_MINUTES":10,...}}
+#
+#  zeek-node-sync sends this when the sensor is enrolled with Pulse, so
+#  that Pulse starts from the sensor as it is. Run as root: the
+#  configuration file is readable by root alone.
+# =============================================================================
+
+set -Eeuo pipefail
+IFS=$'\n\t'
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+declare -rx SCRIPT_NAME="zeek-node-settings"
+
+# shellcheck source=../lib/common.sh
+source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+
+[[ "${1:-}" == "--json" && $# -eq 1 ]] || { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+MANAGED="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/managed-settings.conf"
+readonly MANAGED
+[[ -r "${MANAGED}" ]] || die "cannot read ${MANAGED}"
+
+load_config
+validate_zeek_config
+validate_wazuh_config
+
+json_string() {   # $1 = text; prints it as a JSON string
+    local s=${1//\\/\\\\}
+    s=${s//\"/\\\"}
+    printf '"%s"' "${s//[$'\t\n\r']/ }"
+}
+
+out="{\"sensor_name\":$(json_string "${CFG[ZEEK_SENSOR_NAME]}"),\"client\":$(json_string "${CFG[ZEEK_CLIENT]}"),\"settings\":{"
+sep=""
+while IFS=$' \t' read -r key kind who extra; do
+    [[ -z "${key}" || "${key}" == \#* ]] && continue
+    [[ -v "CONFIG_DEFAULTS[${key}]" && "${kind}" =~ ^(list|bool|int|string)$ && "${who}" =~ ^(client|staff)$ && -z "${extra}" ]] ||
+        die "malformed line in lib/managed-settings.conf: ${key} ${kind} ${who}"
+    value="${CFG[${key}]}"
+    case "${kind}" in
+        list)
+            declare -a items=()
+            split_list "${value}" items
+            json="["; isep=""
+            for item in "${items[@]}"; do json+="${isep}$(json_string "${item}")"; isep=","; done
+            json+="]" ;;
+        bool)
+            if [[ "${value}" == yes ]]; then json="true"; else json="false"; fi ;;
+        int)
+            [[ "${value}" =~ ^[0-9]{1,9}$ ]] || die "${key} is not a whole number"
+            json="$(( 10#${value} ))" ;;
+        string)
+            json="$(json_string "${value}")" ;;
+    esac
+    out+="${sep}\"${key}\":${json}"
+    sep=","
+done < "${MANAGED}"
+printf '%s}}\n' "${out}"

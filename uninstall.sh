@@ -19,8 +19,8 @@ export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractiv
 PURGE=0
 [[ "${1:-}" == "--purge" ]] && PURGE=1
 
-units=(zeek-health.timer zeek-intel-sync.timer zeek-health.service zeek-intel-sync.service
-       zeek-recover.service zeek.service zeek-nic-tune.service)
+units=(zeek-health.timer zeek-intel-sync.timer zeek-sync.timer zeek-health.service zeek-intel-sync.service
+       zeek-sync.service zeek-recover.service zeek.service zeek-nic-tune.service)
 systemctl disable --now "${units[@]}" >/dev/null 2>&1 || true
 for u in "${units[@]}"; do rm -f "/etc/systemd/system/${u}"; done
 rm -f /etc/systemd/system/wazuh-agent.service.d/zeek-node.conf /etc/logrotate.d/zeek-node
@@ -35,8 +35,9 @@ if (( PURGE )); then
     rm -f /etc/apt/sources.list.d/zeek.list /etc/apt/sources.list.d/wazuh.list \
           /etc/apt/preferences.d/zeek-node-wazuh /usr/share/keyrings/zeek.gpg /usr/share/keyrings/wazuh.gpg
     rm -rf /etc/zeek-node /var/lib/zeek-node /opt/zeek /var/ossec
+    getent passwd zeek-sync >/dev/null && userdel zeek-sync
     getent passwd zeek >/dev/null && userdel zeek
-    echo "purged; remove the agent from the Wazuh manager as well"
+    echo "purged; remove the agent from the Wazuh manager, and retire the sensor in Pulse, as well"
 else
     systemctl restart wazuh-agent >/dev/null 2>&1 || true
     echo "removed the sensor units and scripts; Zeek, the agent, /etc/zeek-node and the logs are kept"

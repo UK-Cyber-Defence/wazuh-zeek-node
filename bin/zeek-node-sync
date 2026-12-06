@@ -1,0 +1,594 @@
+#!/usr/bin/python3 -I
+"""
+UK Cyber Defence - Zeek node: synchronisation with Pulse.
+
+Usage:
+  zeek-node-sync enrol --url https://pulse.example.org [--code-file FILE] [--force]
+  zeek-node-sync checkin [--now]
+  zeek-node-sync status
+
+Reports this sensor to the Pulse portal, so that it appears there with its
+health, versions and last contact. The sensor only ever calls out: one HTTPS
+request every few minutes, to the address given at enrolment. Nothing here
+listens, and nothing received from Pulse is executed.
+
+  enrol    Run once, as root, with the one-time enrolment code that Pulse
+           issued for this sensor (typed at the prompt, or read from
+           --code-file; never given on the command line, where other users
+           of the machine could read it). Makes this sensor's signing key,
+           registers its public half with Pulse and starts the timer.
+  checkin  What the timer runs each minute, as the zeek-sync user: sends
+           the report if one is due. --now sends it at once.
+  status   Says whether the sensor is enrolled and how the last report went.
+
+Every request is signed with an Ed25519 key that never leaves this sensor
+(/var/lib/zeek-node/sync/key.pem, readable by zeek-sync alone, an account
+that can read Zeek's records and the sensor's settings and change nothing), over the
+method, path, time, a nonce and the body, as the Pulse network sensors
+module specification sets out (sections 6 and 7). Pulse holds only the
+public key.
+
+This release reports only (configuration schema 0): it does not accept
+configuration from Pulse. If Pulse is unreachable, revokes the sensor or
+answers with something unexpected, the sensor carries on monitoring as it
+is; the only effect is on what Pulse shows.
+
+Exit status: 0 done (or nothing due), 1 failed, 2 usage or not enrolled.
+"""
+
+import base64
+import datetime
+import getpass
+import hashlib
+import json
+import os
+import pwd
+import random
+import re
+import secrets
+import ssl
+import stat
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+ME = "zeek-node-sync"
+EDITION = "node"
+PREFIX = "/opt/zeek-node"
+ZEEK_PREFIX = "/opt/zeek"
+STATE = "/var/lib/zeek-node/sync"
+KEY = os.path.join(STATE, "key.pem")
+SENSOR = os.path.join(STATE, "sensor.json")
+LAST = os.path.join(STATE, "last.json")
+REVOKED = os.path.join(STATE, "revoked")
+SYNC_USER = "zeek-sync"
+HEALTH_LOG = os.path.join(ZEEK_PREFIX, "logs", "zeek_health.log")
+CAPTURE_LOSS_LOG = os.path.join(ZEEK_PREFIX, "logs", "current", "capture_loss.log")
+NODE_CFG = os.path.join(ZEEK_PREFIX, "etc", "node.cfg")
+AGENT_STATE = "/var/ossec/var/run/wazuh-agentd.state"
+
+# This release reports only. A release that applies configuration from
+# Pulse reports the schema it understands instead.
+CONFIG_SCHEMA = 0
+
+OPENSSL = "/usr/bin/openssl"
+CLEAN_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789"
+URL_RE = re.compile(r"^https://(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)(:[0-9]{1,5})?$")
+SENSOR_ID_RE = re.compile(r"^sn_[%s]{20}$" % CODE_ALPHABET)
+VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]{1,24})?$")
+ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+MAX_RESPONSE = 512 * 1024
+TIMEOUT = 20
+
+
+def log(msg):
+    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    sys.stderr.write("%s [%s] %s\n" % (now, ME, msg))
+
+
+class Failed(Exception):
+    """Something that ends this run with a message and exit status 1."""
+
+
+def run(argv, data=None, env=None):
+    """Run a fixed command and return its output; no shell, a clean environment."""
+    try:
+        done = subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=env or CLEAN_ENV, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Failed("cannot run %s: %s" % (argv[0], exc))
+    if done.returncode != 0:
+        raise Failed("%s failed: %s" % (argv[0], done.stderr.decode("utf-8", "replace").strip()[:300]))
+    return done.stdout
+
+
+# ------------------------------------------------------------- the key ----
+def make_key(path):
+    """A new Ed25519 private key, never readable by anyone but its owner."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, run([OPENSSL, "genpkey", "-algorithm", "ed25519"]))
+    finally:
+        os.close(fd)
+
+
+def public_key(path):
+    """The 32 bytes of the public key, as Pulse stores it."""
+    der = run([OPENSSL, "pkey", "-in", path, "-pubout", "-outform", "DER"])
+    if len(der) != 44 or not der.startswith(ED25519_SPKI_PREFIX):
+        raise Failed("%s is not an Ed25519 key" % path)
+    return der[len(ED25519_SPKI_PREFIX):]
+
+
+def sign(path, message):
+    """The Ed25519 signature of the message: 64 bytes."""
+    scratch = os.path.join(os.path.dirname(path), ".to-sign.%d" % os.getpid())
+    fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, message)
+        os.close(fd)
+        fd = None
+        signature = run([OPENSSL, "pkeyutl", "-sign", "-inkey", path, "-rawin", "-in", scratch])
+    finally:
+        if fd is not None:
+            os.close(fd)
+        try:
+            os.unlink(scratch)
+        except FileNotFoundError:
+            pass
+    if len(signature) != 64:
+        raise Failed("openssl returned a signature of %d bytes" % len(signature))
+    return signature
+
+
+def string_to_sign(method, path, timestamp, nonce, body):
+    """Specification section 7.1: six lines, no line feed at the end."""
+    return "\n".join(["PULSE-SENSOR-V1", method.upper(), path, str(timestamp), nonce,
+                      hashlib.sha256(body).hexdigest()]).encode("ascii")
+
+
+# ---------------------------------------------------------- the request ----
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The sensor interface never redirects: following one could send a signed report elsewhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "unexpected redirect", headers, fp)
+
+
+def post(base, path, body_object, key_path, sensor_id=None):
+    """Send one signed request. Returns (HTTP status, parsed JSON object or None)."""
+    body = json.dumps(body_object, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    timestamp = int(time.time())
+    nonce = base64.urlsafe_b64encode(secrets.token_bytes(16)).decode("ascii").rstrip("=")
+    signature = sign(key_path, string_to_sign("POST", path, timestamp, nonce, body))
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "%s/%s" % (ME, software_version()),
+        "X-Sensor-Timestamp": str(timestamp),
+        "X-Sensor-Nonce": nonce,
+        "X-Sensor-Signature": base64.b64encode(signature).decode("ascii"),
+    }
+    if sensor_id:
+        headers["X-Sensor-Id"] = sensor_id
+    request = urllib.request.Request(base + path, data=body, headers=headers, method="POST")
+    opener = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+    try:
+        with opener.open(request, timeout=TIMEOUT) as response:
+            status, raw = response.status, response.read(MAX_RESPONSE + 1)
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read(MAX_RESPONSE + 1)
+    except (urllib.error.URLError, OSError, ssl.SSLError) as exc:
+        raise Failed("cannot reach %s: %s" % (base, getattr(exc, "reason", exc)))
+    if len(raw) > MAX_RESPONSE:
+        raise Failed("the answer from %s is larger than %d bytes" % (base, MAX_RESPONSE))
+    try:
+        answer = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        answer = None
+    return status, answer if isinstance(answer, dict) else None
+
+
+def error_code(answer):
+    """The error code in an answer, as a short safe string."""
+    code = ""
+    if answer and isinstance(answer.get("error"), dict):
+        code = str(answer["error"].get("code", ""))
+    return re.sub(r"[^a-z_]", "", code)[:40]
+
+
+# ------------------------------------------------------ what is reported ----
+def software_version():
+    try:
+        with open(os.path.join(PREFIX, "VERSION"), encoding="ascii") as handle:
+            value = handle.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return "unknown"
+    return value if VERSION_RE.match(value) else "unknown"
+
+
+def platform():
+    """The operating system as the bundles and Pulse name it, and the architecture."""
+    values = {}
+    try:
+        with open("/etc/os-release", encoding="utf-8") as handle:
+            for line in handle:
+                key, _, value = line.strip().partition("=")
+                values[key] = value.strip('"')
+    except OSError:
+        pass
+    ident, version = values.get("ID", ""), values.get("VERSION_ID", "")
+    if ident != "ubuntu" and (ident == "debian" or "debian" in values.get("ID_LIKE", "").split()):
+        ident, version = "debian", version.split(".")[0]
+    system = re.sub(r"[^a-z0-9.-]", "", ("%s-%s" % (ident, version)).lower())[:40] or "unknown"
+    try:
+        arch = run(["/usr/bin/dpkg", "--print-architecture"]).decode("ascii", "replace").strip()
+    except Failed:
+        arch = ""
+    return system, re.sub(r"[^a-z0-9]", "", arch)[:16] or "unknown"
+
+
+def zeek_version():
+    try:
+        out = run([os.path.join(ZEEK_PREFIX, "bin", "zeek"), "--version"]).decode("utf-8", "replace")
+    except Failed:
+        return "unknown"
+    found = re.search(r"version ([0-9]+(?:\.[0-9]+){1,2})", out)
+    return found.group(1) if found else "unknown"
+
+
+def agent_version():
+    try:
+        out = run(["/usr/bin/dpkg-query", "-W", "-f", "${Version}", "wazuh-agent"]).decode("ascii", "replace")
+    except Failed:
+        return "unknown"
+    found = re.match(r"^(?:[0-9]+:)?([0-9]+(?:\.[0-9]+){1,3})", out)
+    return found.group(1) if found else "unknown"
+
+
+def software():
+    system, arch = platform()
+    return {"edition": EDITION, "version": software_version(), "config_schema": CONFIG_SCHEMA,
+            "zeek": zeek_version(), "os": system, "arch": arch, "agent": agent_version()}
+
+
+def last_json_line(path, limit=65536):
+    """The last complete JSON object in a log, or None."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - limit))
+            lines = handle.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            return record
+    return None
+
+
+def health():
+    """The sensor's own latest health record, without the fields Pulse has elsewhere."""
+    record = last_json_line(HEALTH_LOG)
+    if record is None or record.get("health") not in ("ok", "degraded", "down"):
+        return None
+    for key in ("_path", "_sensor", "_client", "version"):
+        record.pop(key, None)
+    return record
+
+
+def capture():
+    """The capture interfaces Zeek is configured with, and its latest measured loss."""
+    interfaces = []
+    try:
+        with open(NODE_CFG, encoding="utf-8") as handle:
+            for line in handle:
+                key, _, value = line.strip().partition("=")
+                if key == "interface":
+                    name = value.split("::")[-1]
+                    if re.match(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{0,14}$", name) and name not in interfaces:
+                        interfaces.append(name)
+    except OSError:
+        pass
+    result = {"interfaces": interfaces}
+    record = last_json_line(CAPTURE_LOSS_LOG)
+    if record is not None and isinstance(record.get("percent_lost"), (int, float)):
+        result["loss_pct"] = round(float(record["percent_lost"]), 2)
+    return result
+
+
+def agent():
+    """Whether the Wazuh agent says it is connected, where this user may read that."""
+    try:
+        with open(AGENT_STATE, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                found = re.match(r"^status='([a-z_]{1,20})'", line)
+                if found:
+                    return {"status": found.group(1)}
+    except OSError:
+        pass
+    return {"status": "unknown"}
+
+
+def report():
+    body = {
+        "software": software(),
+        "config": {"version": 0, "sha256": None, "state": "none", "failed_version": None, "failure": None},
+        "capture": capture(),
+        "agent": agent(),
+    }
+    record = health()
+    if record is not None:
+        body["health"] = record
+    return body
+
+
+# -------------------------------------------------------------- state ----
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            value = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def write_json(path, value, owner=None):
+    scratch = "%s.new.%d" % (path, os.getpid())
+    fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(value, handle, indent=1, sort_keys=True)
+        handle.write("\n")
+    if owner is not None:
+        os.chown(scratch, owner.pw_uid, owner.pw_gid)
+    os.replace(scratch, path)
+
+
+def sensor():
+    """This sensor's enrolment, or None."""
+    record = read_json(SENSOR)
+    if (record is None or not SENSOR_ID_RE.match(str(record.get("sensor_id", ""))) or
+            not URL_RE.match(str(record.get("url", "")))):
+        return None
+    return record
+
+
+def sync_account():
+    try:
+        return pwd.getpwnam(SYNC_USER)
+    except KeyError:
+        raise Failed("the %s account does not exist: run the installer" % SYNC_USER)
+
+
+def drop_privileges():
+    """Reports are sent as zeek-sync, never as root."""
+    if os.geteuid() != 0:
+        return
+    account = sync_account()
+    os.initgroups(account.pw_name, account.pw_gid)
+    os.setgid(account.pw_gid)
+    os.setuid(account.pw_uid)
+    os.umask(0o077)
+
+
+# ------------------------------------------------------------- enrol ----
+def read_code(code_file):
+    if code_file:
+        info = os.lstat(code_file)
+        if not stat.S_ISREG(info.st_mode):
+            raise Failed("%s is not a regular file" % code_file)
+        with open(code_file, encoding="ascii", errors="replace") as handle:
+            text = handle.readline()
+    elif sys.stdin.isatty():
+        text = getpass.getpass("Enrolment code from Pulse: ")
+    else:
+        text = sys.stdin.readline()
+    code = re.sub(r"[\s-]", "", text).upper()
+    if len(code) != 16 or any(ch not in CODE_ALPHABET for ch in code):
+        raise Failed("that is not an enrolment code: it has 16 letters and digits, shown in four groups of four")
+    return code
+
+
+def sensor_settings():
+    """The sensor's name, client and present settings, from its own configuration."""
+    env = dict(CLEAN_ENV)
+    config = os.environ.get("ZEEK_NODE_CONFIG", "")
+    if re.match(r"^/[A-Za-z0-9._/-]{1,255}$", config):
+        env["ZEEK_NODE_CONFIG"] = config     # a configuration file elsewhere, as install.sh --config gives
+    out = run([os.path.join(PREFIX, "bin", "zeek-node-settings"), "--json"], env=env)
+    try:
+        value = json.loads(out.decode("utf-8"))
+    except ValueError:
+        raise Failed("zeek-node-settings did not print JSON")
+    if (not isinstance(value, dict) or not isinstance(value.get("settings"), dict) or
+            not value.get("sensor_name") or not value.get("client")):
+        raise Failed("the sensor needs ZEEK_SENSOR_NAME and ZEEK_CLIENT set before it can be enrolled")
+    return value
+
+
+def enrol(url, code_file, force):
+    if os.geteuid() != 0:
+        raise Failed("enrol must be run as root")
+    url = url.rstrip("/")
+    if not URL_RE.match(url):
+        raise Failed("--url must be https://host or https://host:port, with nothing after it")
+    account = sync_account()
+    current = sensor()
+    if current is not None and not force:
+        raise Failed("this sensor is already enrolled as %s with %s; use --force to enrol it again with a new key"
+                     % (current["sensor_id"], current["url"]))
+    mine = sensor_settings()
+    code = read_code(code_file)
+
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    os.chown(STATE, account.pw_uid, account.pw_gid)
+    os.chmod(STATE, 0o700)
+    new_key = os.path.join(STATE, "key.pem.new")
+    try:
+        os.unlink(new_key)
+    except FileNotFoundError:
+        pass
+    make_key(new_key)
+    try:
+        body = {
+            "enrolment_code": code,
+            "public_key": base64.b64encode(public_key(new_key)).decode("ascii"),
+            "software": software(),
+            "sensor_name": mine["sensor_name"],
+            "client": mine["client"],
+            "settings": mine["settings"],
+        }
+        status, answer = post(url, "/api/v1/sensor/enrol", body, new_key)
+        sensor_id = str((answer or {}).get("sensor_id", ""))
+        if status != 200 or not SENSOR_ID_RE.match(sensor_id):
+            if status == 429:
+                raise Failed("Pulse is limiting enrolment attempts from this address: wait a minute and try again")
+            raise Failed("Pulse did not accept the enrolment (HTTP %d). Check the code, that it has not expired or "
+                         "been used, and that this sensor's name (%s) and client (%s) match the record in Pulse."
+                         % (status, mine["sensor_name"], mine["client"]))
+        os.chown(new_key, account.pw_uid, account.pw_gid)
+        os.chmod(new_key, 0o400)
+        os.replace(new_key, KEY)
+    except BaseException:
+        try:
+            os.unlink(new_key)
+        except FileNotFoundError:
+            pass
+        raise
+    write_json(SENSOR, {
+        "sensor_id": sensor_id, "url": url, "sensor_name": mine["sensor_name"], "client": mine["client"],
+        "enrolled_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }, owner=account)
+    for stale in (REVOKED, LAST):
+        try:
+            os.unlink(stale)
+        except FileNotFoundError:
+            pass
+    log("enrolled with %s as %s" % (url, sensor_id))
+    # The timer runs only once the sensor is enrolled.
+    if os.path.exists("/usr/bin/systemctl") or os.path.exists("/bin/systemctl"):
+        subprocess.run(["systemctl", "enable", "--now", "zeek-sync.timer"], env=CLEAN_ENV, check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return 0
+
+
+# ----------------------------------------------------------- checkin ----
+def checkin(now):
+    drop_privileges()
+    me = sensor()
+    if me is None:
+        log("this sensor is not enrolled with Pulse (see %s enrol)" % ME)
+        return 2
+    if os.path.exists(REVOKED):
+        return 0
+    last = read_json(LAST) or {}
+    if not now:
+        due = last.get("next_due")
+        if isinstance(due, (int, float)) and time.time() < due:
+            return 0
+        time.sleep(random.uniform(0, 30))
+
+    result = {"at": int(time.time()), "ok": False, "http": 0, "error": "", "checkin_interval_s": 300}
+    try:
+        status, answer = post(me["url"], "/api/v1/sensor/checkin", report(), KEY, me["sensor_id"])
+        result["http"] = status
+        if status == 200 and answer is not None:
+            interval = answer.get("checkin_interval_s")
+            if isinstance(interval, int) and not isinstance(interval, bool):
+                result["checkin_interval_s"] = min(3600, max(60, interval))
+            result["ok"] = True
+            if answer.get("config") is not None:
+                log("Pulse offered a configuration; this release reports only and has not applied it")
+        elif status == 403 and error_code(answer) == "revoked":
+            with open(REVOKED, "w", encoding="ascii") as handle:
+                handle.write("revoked by Pulse\n")
+            result["error"] = "revoked"
+            log("Pulse has revoked this sensor: it will not report again until it is enrolled anew")
+        elif status == 401 and error_code(answer) == "clock_skew":
+            server = answer.get("server_time") if answer else None
+            off = (" (this clock is %+d seconds from Pulse's)" % (time.time() - server)
+                   if isinstance(server, int) and not isinstance(server, bool) else "")
+            result["error"] = "clock_skew"
+            log("Pulse refused the report because the clocks differ%s: check time synchronisation" % off)
+        else:
+            result["error"] = error_code(answer) or "http_%d" % status
+            log("Pulse answered HTTP %d (%s)" % (status, result["error"]))
+    except Failed as exc:
+        result["error"] = "unreachable"
+        log(str(exc))
+    # After a failure, try again at the usual interval: never faster.
+    result["next_due"] = result["at"] + result["checkin_interval_s"] - 5
+    if result["ok"]:
+        result["last_ok"] = result["at"]
+    elif isinstance(last.get("last_ok"), (int, float)):
+        result["last_ok"] = last["last_ok"]
+    write_json(LAST, result)
+    return 0 if result["ok"] else 1
+
+
+def status():
+    if os.path.isdir(STATE) and not os.access(STATE, os.R_OK | os.X_OK):
+        print("run %s status as root" % ME)
+        return 2
+    me = sensor()
+    if me is None:
+        print("not enrolled with Pulse")
+        return 2
+    print("enrolled : %s as %s (%s, client %s) since %s" % (me["url"], me["sensor_id"], me.get("sensor_name", "?"),
+                                                           me.get("client", "?"), me.get("enrolled_at", "?")))
+    if os.path.exists(REVOKED):
+        print("state    : revoked by Pulse; enrol again to resume")
+        return 1
+    last = read_json(LAST)
+    if last is None:
+        print("last     : no report sent yet")
+        return 0
+
+    def when(seconds):
+        return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if last.get("ok"):
+        print("last     : accepted at %s; next in about %d seconds" % (when(last["at"]), last.get("checkin_interval_s", 300)))
+        return 0
+    print("last     : failed at %s (%s)" % (when(last.get("at", 0)), last.get("error", "unknown")))
+    if isinstance(last.get("last_ok"), (int, float)):
+        print("           last accepted at %s" % when(last["last_ok"]))
+    return 1
+
+
+def main(argv):
+    try:
+        if argv[:1] == ["enrol"]:
+            url, code_file, force, rest = None, None, False, argv[1:]
+            while rest:
+                if rest[0] == "--url" and len(rest) > 1:
+                    url, rest = rest[1], rest[2:]
+                elif rest[0] == "--code-file" and len(rest) > 1:
+                    code_file, rest = rest[1], rest[2:]
+                elif rest[0] == "--force":
+                    force, rest = True, rest[1:]
+                else:
+                    break
+            if rest or not url:
+                sys.stderr.write(__doc__)
+                return 2
+            return enrol(url, code_file, force)
+        if argv in (["checkin"], ["checkin", "--now"]):
+            return checkin(now=len(argv) == 2)
+        if argv == ["status"]:
+            return status()
+    except Failed as exc:
+        log("ERROR: %s" % exc)
+        return 1
+    sys.stderr.write(__doc__)
+    return 0 if argv in (["-h"], ["--help"]) else 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
