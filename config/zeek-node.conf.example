@@ -125,6 +125,23 @@ ZEEK_ICS=no
 # record gives the number of repeats.
 ZEEK_ICS_REPEAT_MINUTES=10
 
+# ------------------------------------------------ Operating system updates ----
+# For a sensor installed on the host with install.sh. The Docker deployment
+# ignores both: there the host's operating system is patched by whoever runs
+# the host.
+
+# Install the operating system's security updates automatically, every day.
+# Zeek and the Wazuh agent are never changed this way: they change only when
+# the sensor itself is updated. Set to "no" on a sensor with no route to the
+# operating system's package servers, or one that is patched some other way.
+OS_AUTO_UPDATES=yes
+
+# When an update needs a restart (a new kernel, for example): "no" never
+# restarts, and the sensor's health record says that a restart is needed. A
+# time, HH:MM in the sensor's local time, restarts the sensor at that time;
+# it sees nothing while it restarts.
+OS_AUTO_REBOOT=no
+
 # ----------------------------------------------------------- Wazuh agent ----
 
 # Wazuh manager the agent reports to (through the HAProxy load balancers).

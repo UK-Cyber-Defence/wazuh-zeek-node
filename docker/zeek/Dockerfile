@@ -143,7 +143,10 @@ RUN set -eux; \
         /opt/zeek/bin/zeek -a packages; \
     fi
 
-ENV ZEEK_NODE_CONFIG=/etc/zeek-node/zeek-node.conf
+# ZEEK_NODE_CONTAINER tells the scripts they are not on the host: the health
+# record then says nothing about the host's operating system updates.
+ENV ZEEK_NODE_CONFIG=/etc/zeek-node/zeek-node.conf \
+    ZEEK_NODE_CONTAINER=yes
 
 VOLUME ["/opt/zeek/logs", "/opt/zeek/spool", "/var/lib/zeek-node"]
 

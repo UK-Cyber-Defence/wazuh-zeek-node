@@ -37,7 +37,10 @@
 #    5. with ZEEK_ICS=yes, installs the Zeek development packages and builds
 #       the pinned CISA ICSNPP parsers (zeek-node-ics-install)
 #    6. validates the configuration, writes the Zeek and agent configuration
-#    7. starts Zeek, then the agent, and enables the health and intel timers
+#    7. with OS_AUTO_UPDATES=yes (the default), sets the operating system to
+#       install its security updates every day, never touching Zeek or the
+#       agent; it restarts by itself only if OS_AUTO_REBOOT gives a time
+#    8. starts Zeek, then the agent, and enables the health and intel timers
 # =============================================================================
 
 set -Eeuo pipefail
@@ -72,7 +75,7 @@ log() { printf '%s [install] %s\n' "$(ts)" "$*" | tee -a "${LOG_FILE}" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 trap 'die "failed at line ${LINENO}"' ERR
 
-usage() { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while (( $# )); do
     case "$1" in
@@ -299,6 +302,17 @@ start_services() {
     if [[ -e "${NODE_STATE_DIR}/sync/sensor.json" ]]; then systemctl start zeek-sync.timer; fi
 }
 
+# -------------------------------------------- operating system updates --
+# Apply OS_AUTO_UPDATES and OS_AUTO_REBOOT. A sensor on which automatic
+# updates cannot be set up is still installed and still monitors; its
+# health record says that they are not in place.
+configure_os_updates() {
+    if ! ZEEK_NODE_CONFIG="${CONFIG_DIR}/zeek-node.conf" "${NODE_PREFIX}/bin/zeek-node-os-updates" 2>&1 | tee -a "${LOG_FILE}" >&2; then
+        log "WARNING: automatic operating system updates are NOT set up (above). The sensor is installed;"
+        log "WARNING: run ${NODE_PREFIX}/bin/zeek-node-os-updates to try again, or set OS_AUTO_UPDATES=no."
+    fi
+}
+
 # --------------------------------------------------------------- Pulse --
 # Enrol the sensor with Pulse when asked to. A sensor that cannot be
 # enrolled is still installed and still monitors: enrolment can be run
@@ -327,6 +341,7 @@ main() {
     install_ics
     configure_firewall
     configure
+    configure_os_updates
     start_services
     enrol_with_pulse
     log "done"

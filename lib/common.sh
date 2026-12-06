@@ -18,6 +18,10 @@ readonly NODE_STATE_DIR="/var/lib/zeek-node"
 readonly NODE_CONFIG_FILE="${ZEEK_NODE_CONFIG:-/etc/zeek-node/zeek-node.conf}"
 readonly ZEEK_NODE_ETC="${ZEEK_PREFIX}/etc/zeek-node"
 readonly HEALTH_LOG="${ZEEK_PREFIX}/logs/zeek_health.log"
+# Written by zeek-node-os-updates when OS_AUTO_UPDATES=yes (bare metal).
+readonly OS_UPDATES_APT_CONF="/etc/apt/apt.conf.d/99zeek-node-auto-upgrades"
+# Created by the operating system when an installed update needs a restart.
+readonly REBOOT_REQUIRED_FILE="/run/reboot-required"
 
 # The release this sensor runs: the VERSION file beside lib/ (installed as
 # /opt/zeek-node/VERSION, or the repository's own in a source tree).
@@ -70,6 +74,8 @@ declare -A CONFIG_DEFAULTS=(
     [WAZUH_LOGS]="default"
     [WAZUH_EPS]="500"
     [WAZUH_HOST_MONITORING]="yes"
+    [OS_AUTO_UPDATES]="yes"
+    [OS_AUTO_REBOOT]="no"
 )
 
 # The Zeek logs shipped by default: what the word "default" in WAZUH_LOGS
@@ -113,6 +119,20 @@ ics_packages() {
             die "malformed line in ${f}: ${name} ${commit} ${url}"
         printf '%s %s %s\n' "${name}" "${commit}" "${url}"
     done < "${f}"
+}
+
+# True in the Docker deployment, whose image sets ZEEK_NODE_CONTAINER. The
+# host's operating system is not the container's business.
+in_container() { [[ "${ZEEK_NODE_CONTAINER:-}" == yes ]]; }
+
+# Automatic operating system updates as they actually are: "on" when the
+# sensor's apt configuration file and unattended-upgrades are both in place.
+os_updates_state() {
+    if [[ -f "${OS_UPDATES_APT_CONF}" ]] && command -v unattended-upgrade >/dev/null; then
+        printf 'on\n'
+    else
+        printf 'off\n'
+    fi
 }
 
 # ------------------------------------------------------------------ logging --
@@ -316,6 +336,8 @@ validate_zeek_config() {
     valid_uint ZEEK_LOG_RETENTION_DAYS "${CFG[ZEEK_LOG_RETENTION_DAYS]}"
     valid_uint ZEEK_AF_PACKET_BUFFER_MB "${CFG[ZEEK_AF_PACKET_BUFFER_MB]}"
     (( CFG[ZEEK_AF_PACKET_BUFFER_MB] <= 4096 )) || die "ZEEK_AF_PACKET_BUFFER_MB is larger than 4096"
+    valid_yes_no OS_AUTO_UPDATES "${CFG[OS_AUTO_UPDATES]}"
+    _re_check OS_AUTO_REBOOT "${CFG[OS_AUTO_REBOOT]}" '^(no|([01][0-9]|2[0-3]):[0-5][0-9])$' "use a time such as 03:30, or no"
     valid_yes_no ZEEK_NIC_TUNING "${CFG[ZEEK_NIC_TUNING]}"
     valid_yes_no ZEEK_SHIP_REJECTED "${CFG[ZEEK_SHIP_REJECTED]}"
     valid_yes_no ZEEK_INTEL_SYNC "${CFG[ZEEK_INTEL_SYNC]}"
