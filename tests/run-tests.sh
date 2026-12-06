@@ -93,7 +93,11 @@ printf 'analysisd.rlimit_nofile=16384\nremoted.rlimit_nofile=16384\nwazuh_db.rli
 "${repo}/deploy.sh" --no-restart --allow-dirty >/dev/null
 # The test capture's domain controller (tests/gen-test-pcap.py), for the
 # rules that depend on which hosts are domain controllers.
-printf '192.168.10.5:test domain controller\n' >> /var/ossec/etc/lists/zeek-domain-controllers
+# Only a ruleset from before site roles moved to the sensor has this list;
+# later ones read the role from the record (ZEEK_DOMAIN_CONTROLLERS below).
+if [[ -f /var/ossec/etc/lists/zeek-domain-controllers ]]; then
+    printf '192.168.10.5:test domain controller\n' >> /var/ossec/etc/lists/zeek-domain-controllers
+fi
 sed -i '0,/<use_password>no<\/use_password>/s//<use_password>yes<\/use_password>/' /var/ossec/etc/ossec.conf
 printf '%s\n' "$2" > /var/ossec/etc/authd.pass
 chown root:wazuh /var/ossec/etc/authd.pass; chmod 0640 /var/ossec/etc/authd.pass
@@ -129,6 +133,9 @@ ZEEK_INTEL_SYNC=no
 ZEEK_SHIP_REJECTED=yes
 ZEEK_ICS=${ICS_PARSERS}
 ZEEK_DHCP_SERVERS=192.168.10.1
+ZEEK_DOMAIN_CONTROLLERS=192.168.10.5
+ZEEK_ICS_MASTERS=192.168.10.61,192.168.99.0/24
+ZEEK_APPROVED_INBOUND_HOSTS=192.168.10.11
 ZEEK_OT_NETS=192.168.10.0/24
 ZEEK_FIRST_SEEN_LEARN_DAYS=0
 WAZUH_MANAGER=127.0.0.1
@@ -272,6 +279,34 @@ fs_check "approve records an entry" 'grep -q "^approved" <<< "$(fs approve peer 
 fs_check "forget removes it" 'grep -q "^forgot" <<< "$(fs forget --host 192.168.10.250)" && ! grep -q "192.168.10.250" <<< "$(fs list)"'
 # shellcheck disable=SC2016
 fs_check "the database still belongs to zeek" '[[ -z "$(compose exec -T zeek sh -c "find /var/lib/zeek-node/state ! -user zeek")" ]]'
+
+# Site roles: the sensor marks each record the rules grade with the role its
+# own settings give the hosts. Checked in Zeek's own logs: log, then every
+# text one record must hold.
+role_check() {   # $1 = description, $2 = log, rest = texts that one line must all contain
+    local what="$1" file="/opt/zeek/logs/current/$2"; shift 2
+    # shellcheck disable=SC2016  # expanded inside the container
+    if compose exec -T zeek sh -c 'f=$1; shift; out=$(cat "$f") || exit 1
+                   for t in "$@"; do out=$(printf "%s\n" "$out" | grep -F -- "$t") || exit 1; done' sh "${file}" "$@" 2>/dev/null; then
+        printf '  PASS %-16s %s\n' "site roles" "${what}"
+    else
+        printf '  FAIL %-16s %s\n' "site roles" "${what}"; fail=1
+    fi
+}
+role_check "a write by the HMI is marked as a master's" ics_wazuh.log '"ics_src":"192.168.10.61"' '"ics_src_role":"master"'
+role_check "a write by another host is marked as no role" ics_wazuh.log '"ics_src":"192.168.10.60"' '"ics_src_role":"none"'
+role_check "a call to the domain controller is marked" dce_rpc_wazuh.log '"id.resp_h":"192.168.10.5"' '"orig_dc":"no"' '"resp_dc":"yes"'
+role_check "a call to another server is marked" dce_rpc_wazuh.log '"id.resp_h":"192.168.10.10"' '"resp_dc":"no"'
+role_check "inbound administration of the bastion is marked approved" conn_wazuh.log '"id.resp_h":"192.168.10.11"' '"resp_approved":"yes"'
+role_check "inbound administration of another host is marked not approved" conn_wazuh.log '"ukcd_reason":"inbound_admin_service"' '"resp_approved":"no"'
+
+# The health record names the release.
+want_version="$(cat "${ROOT}/VERSION")"
+if compose exec -T zeek /opt/zeek-node/bin/zeek-node-health --status 2>/dev/null | grep -qF "\"version\":\"${want_version}\""; then
+    printf '  PASS %-16s %s\n' "health" "the record carries version ${want_version}"
+else
+    printf '  FAIL %-16s %s\n' "health" "the record carries version ${want_version}"; fail=1
+fi
 
 # On failure, show what Zeek wrote and what the agent reported, so a
 # failure in CI can be traced to the stage that lost the record.

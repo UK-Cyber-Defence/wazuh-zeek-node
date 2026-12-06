@@ -123,6 +123,7 @@ RUN --mount=type=secret,id=build_ca,required=false \
 
 COPY --chown=root:root --chmod=0755 bin/zeek-node-configure bin/zeek-node-nic-tune bin/zeek-node-health \
      bin/zeek-node-first-seen bin/zeek-node-intel-sync bin/zeek-node-run bin/zeek-node-supervise bin/zeek-node-touch-logs /opt/zeek-node/bin/
+COPY --chown=root:root --chmod=0644 VERSION /opt/zeek-node/VERSION
 COPY --chown=root:root --chmod=0644 lib/common.sh lib/intel-lists.conf lib/ics-packages.conf /opt/zeek-node/lib/
 COPY --chown=root:root --chmod=0755 bin/zeek-node-ics-install /opt/zeek-node/bin/
 # The ICS parsers, when built (empty otherwise).

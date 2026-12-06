@@ -156,7 +156,12 @@ EOF
 
 # --------------------------------------------------------------- files --
 install_files() {
-    log "installing the sensor scripts and units"
+    local was="nothing" version=""
+    IFS= read -r version < "${SRC_DIR}/VERSION" || true
+    [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]{1,24})?$ ]] || die "the VERSION file does not hold a version number"
+    if [[ -r "${NODE_PREFIX}/VERSION" ]]; then IFS= read -r was < "${NODE_PREFIX}/VERSION" || true
+    elif [[ -d "${NODE_PREFIX}/bin" ]]; then was="an unversioned installation"; fi
+    log "installing zeek-node ${version} (replacing ${was:-nothing})"
     getent group zeek >/dev/null || groupadd --system zeek
     if ! getent passwd zeek >/dev/null; then
         useradd --system --gid zeek --home-dir "${ZEEK_PREFIX}" --no-create-home --shell /usr/sbin/nologin zeek
@@ -164,6 +169,7 @@ install_files() {
 
     install -d -m 0755 -o root -g root "${NODE_PREFIX}" "${NODE_PREFIX}/bin" "${NODE_PREFIX}/lib"
     install -m 0755 -o root -g root "${SRC_DIR}"/bin/zeek-node-* "${SRC_DIR}"/bin/wazuh-agent-configure "${NODE_PREFIX}/bin/"
+    install -m 0644 -o root -g root "${SRC_DIR}/VERSION" "${NODE_PREFIX}/VERSION"
     install -m 0644 -o root -g root "${SRC_DIR}/lib/common.sh" "${SRC_DIR}/lib/intel-lists.conf" \
         "${SRC_DIR}/lib/ics-packages.conf" "${NODE_PREFIX}/lib/"
     rm -f "${NODE_PREFIX}/bin/zeek-node-run" "${NODE_PREFIX}/bin/zeek-node-supervise"   # container only

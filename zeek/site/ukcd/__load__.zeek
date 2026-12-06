@@ -6,6 +6,7 @@
 
 @load ./main
 @load ./log-extensions
+@load ./site-roles
 @load ./wazuh-logs
 @load ./ics
 @load ./scan

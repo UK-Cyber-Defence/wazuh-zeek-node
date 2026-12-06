@@ -64,6 +64,7 @@ RUN --mount=type=secret,id=build_ca,required=false \
     /var/ossec/bin/wazuh-control info
 
 COPY --chown=root:root --chmod=0755 bin/wazuh-agent-configure bin/wazuh-agent-run /opt/zeek-node/bin/
+COPY --chown=root:root --chmod=0644 VERSION /opt/zeek-node/VERSION
 COPY --chown=root:root --chmod=0644 lib/common.sh lib/intel-lists.conf /opt/zeek-node/lib/
 RUN chmod 0755 /opt/zeek-node /opt/zeek-node/bin /opt/zeek-node/lib
 

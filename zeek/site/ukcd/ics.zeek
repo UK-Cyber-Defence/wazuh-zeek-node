@@ -27,6 +27,8 @@
 ##!   ics_unit       the unit, station or device addressed, when known
 ##!   ics_status     the result, when it is not a plain success
 ##!   ics_src        the host that issued the operation
+##!   ics_src_role   that host's role on this site (site-roles.zeek): master,
+##!                  engineering, both or none
 ##!   ics_dst        the host it was issued to
 ##!   ics_direction  internal, inbound, outbound or external
 ##!   ics_repeats    identical records suppressed since the last one
@@ -81,6 +83,7 @@ export {
 		ics_unit:      string  &log &optional;
 		ics_status:    string  &log &optional;
 		ics_src:       addr    &log;
+		ics_src_role:  string  &log &optional;
 		ics_dst:       addr    &log;
 		ics_direction: string  &log;
 		ics_repeats:   count   &log &optional;
@@ -133,6 +136,7 @@ function ics_report(rec: ICSInfo)
 		return;
 
 	rec$ics_direction = ics_direction(rec$ics_src, rec$ics_dst);
+	rec$ics_src_role = ics_role(rec$ics_src);
 
 	if ( rec?$ics_detail )
 		{
