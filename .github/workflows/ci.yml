@@ -73,6 +73,40 @@ jobs:
           path: tests/out/alerts.json
           if-no-files-found: ignore
 
+  # The installation on a host: install.sh in a clean Ubuntu 26.04
+  # container, enrolment with a stand-in for Pulse, the same capture and
+  # alerts as the Docker deployment, and uninstall.sh. Without the ICS
+  # parsers, which install.sh would compile.
+  bare-metal:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the Wazuh ruleset
+        uses: actions/checkout@v4
+        with:
+          repository: UK-Cyber-Defence/wazuh
+          path: wazuh-ruleset
+      - name: Install test tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q tcpreplay python3-scapy iproute2 openssl
+      - name: Install on a host, replay and check alerts
+        run: sudo env DEPLOY=bare tests/run-tests.sh "$GITHUB_WORKSPACE/wazuh-ruleset"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-bare-metal
+          path: |
+            tests/out/alerts.json
+            tests/out/install-first.log
+            tests/out/install.log
+            tests/out/uninstall.log
+            tests/out/sync.log
+          if-no-files-found: ignore
+
   ics-parsers:
     needs: lint
     runs-on: ubuntu-latest

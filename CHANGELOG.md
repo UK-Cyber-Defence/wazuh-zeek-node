@@ -9,6 +9,7 @@ Every release of the Zeek node is described here. Versions follow [Semantic Vers
 - **Automatic operating system updates on bare metal.** Two new settings, `OS_AUTO_UPDATES` (default `yes`) and `OS_AUTO_REBOOT` (default `no`). The installer sets up `unattended-upgrades` to install Ubuntu's security updates every day. Zeek and the Wazuh agent are excluded by name and are never changed this way. The sensor restarts by itself only if `OS_AUTO_REBOOT` gives a time. `zeek-node-os-updates` applies the two settings after a change. The Docker deployment ignores both settings.
 - On bare metal the health record has two new fields: `os_updates` (`on` or `off`) and `reboot_required` (`yes` or `no`). A sensor with `OS_AUTO_UPDATES=yes` on which automatic updates are not in place reports itself as degraded. A waiting restart does not. The Docker deployment reports neither field.
 - `tests/os-updates-tests.sh`.
+- The end-to-end test can now test the installation on a host (`DEPLOY=bare`): `install.sh` in a clean Ubuntu 26.04 container, enrolment with a stand-in for Pulse, the same capture and alerts as the Docker deployment, and `uninstall.sh`. CI runs it on every push.
 
 ### Needs action when updating
 

@@ -329,9 +329,17 @@ sudo tests/run-tests.sh /path/to/UK-Cyber-Defence/wazuh
 
 The capture includes Modbus writes, a DNP3 direct-operate command and a Modbus exception, which Zeek's own analysers decode, so the ICS rules are tested without the ICSNPP parsers. The workflow's `ics-parsers` job builds the image with every pinned parser, which fails unless each is at its pinned commit and Zeek loads it; `tests/run-tests.sh` does the same unless run with `ICS_PARSERS=no`. How each parser's records map to `ics_wazuh.log` was checked against the sample captures the ICSNPP projects publish.
 
+The same script tests the installation on a host when run with `DEPLOY=bare`:
+
+```bash
+sudo env DEPLOY=bare tests/run-tests.sh /path/to/UK-Cyber-Defence/wazuh
+```
+
+It runs `install.sh` in a clean Ubuntu 26.04 container as it would be run on a server: the first run, which installs the example configuration and stops, and then the installation proper, enrolling the sensor with a stand-in for Pulse (`tests/pulse-mock.py`). Zeek and the agent are then started as their units would start them, the same capture is replayed and the same alerts are expected. It also checks what the installer left behind (file ownership, the held agent, the units it enabled, automatic updates, the sensor's key and its report to Pulse) and finally runs `uninstall.sh` and checks what that removes and keeps. A container has no systemd, so the units themselves, the timers and `--firewall` are not exercised, and the sensor is installed with `ZEEK_ICS=no`, because on a host `ZEEK_ICS=yes` compiles the parsers.
+
 `tests/os-updates-tests.sh` tests automatic operating system updates in a clean Ubuntu container: the configuration `unattended-upgrades` ends up with for each setting, and what the health record then says. It does not exercise the daily run itself, which needs systemd.
 
-The GitHub workflow runs the same test, with `shellcheck` and Python checks, on every push and weekly.
+The GitHub workflow runs both deployments' tests, with `shellcheck` and Python checks, on every push and weekly.
 
 ## Troubleshooting
 
@@ -348,7 +356,7 @@ If nothing reaches Wazuh, check in order that Zeek sees traffic (`capture_loss.l
 | `zeek/site/` | Site policy and the UK Cyber Defence Zeek scripts. |
 | `systemd/` | Units, the agent drop-in and the logrotate file. |
 | `config/` | Example configuration. |
-| `tests/` | End-to-end test and test capture generator. |
+| `tests/` | The end-to-end test of both deployments and its capture generator; the tests of the Pulse agent and of automatic updates; a stand-in for Pulse. |
 
 ## Licence
 
