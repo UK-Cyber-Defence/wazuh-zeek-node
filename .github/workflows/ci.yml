@@ -22,14 +22,19 @@ jobs:
           shellcheck -x install.sh uninstall.sh lib/common.sh tests/run-tests.sh \
             bin/zeek-node-configure bin/zeek-node-health bin/zeek-node-nic-tune bin/zeek-node-run \
             bin/zeek-node-supervise bin/zeek-node-touch-logs bin/zeek-node-ics-install \
-            bin/wazuh-agent-configure bin/wazuh-agent-run tools/changelog-section.sh
+            bin/wazuh-agent-configure bin/wazuh-agent-run tools/changelog-section.sh \
+            bin/zeek-node-settings tests/sync-tests.sh
       # The version must be a version, and must be written up in the changelog.
       - name: version and changelog
         run: |
           grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]{1,24})?' VERSION
           tools/changelog-section.sh "$(cat VERSION)" > /dev/null
       - name: python
-        run: python3 -m py_compile bin/zeek-node-intel-sync bin/zeek-node-first-seen tests/gen-test-pcap.py
+        run: python3 -m py_compile bin/zeek-node-intel-sync bin/zeek-node-first-seen bin/zeek-node-sync tests/gen-test-pcap.py tests/pulse-mock.py
+      # The agent that reports to Pulse, against a stand-in for Pulse: what
+      # it signs and sends, and what each side must refuse.
+      - name: Pulse synchronisation agent
+        run: tests/sync-tests.sh
       - name: systemd units
         run: |
           for u in systemd/*.service systemd/*.timer; do

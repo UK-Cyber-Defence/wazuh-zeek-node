@@ -2,6 +2,21 @@
 
 Every release of the Zeek node is described here. Versions follow [Semantic Versioning](https://semver.org/): while the version carries a `-beta` suffix the sensor is not yet recommended for general deployment, and settings may still change between releases. Each release is a tag `v<version>` on `main`; the version a sensor runs is in `/opt/zeek-node/VERSION` and in every health record.
 
+## [1.0.0-beta.3] - 2026-12-06
+
+### Added
+
+- **Reporting to Pulse** (`zeek-node-sync`). An enrolled sensor sends Pulse its health, versions, capture interfaces, packet loss and agent state about every five minutes, in one outbound HTTPS request signed with an Ed25519 key that never leaves the sensor. Enrol with a one-time code from Pulse: `zeek-node-sync enrol --url ...`, or `install.sh --pulse-url ... --pulse-code-file ...`. The sensor opens no port, and carries on unchanged if Pulse is unreachable or revokes it. This release reports only (configuration schema 0): settings are not changed from Pulse.
+- `lib/managed-settings.conf`, the settings Pulse may hold, and `zeek-node-settings`, which reports their present values at enrolment.
+- A `zeek-sync` system account and the `zeek-sync` timer and service.
+- `tests/sync-tests.sh` and `tests/pulse-mock.py`, a stand-in for Pulse's sensor interface.
+
+### Needs action when updating
+
+- To have a sensor appear in Pulse, enrol it after updating. Nothing changes for a sensor that is not enrolled.
+- Reporting is for bare-metal installations: the Docker deployment does not report to Pulse yet.
+- An enrolled sensor needs outbound HTTPS from its management interface to Pulse.
+
 ## [1.0.0-beta.2] - 2026-12-06
 
 The first numbered release, following the tag `Beta-1`. It gathers everything built since and adds versioning and site roles.

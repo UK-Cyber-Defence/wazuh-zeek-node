@@ -16,6 +16,11 @@
 #    --firewall CIDR        also enable UFW: deny all inbound except SSH from CIDR
 #                           (the management network); nothing else is opened
 #    --no-start             install and configure, but do not start anything
+#    --pulse-url URL        enrol the sensor with the Pulse portal at this address
+#                           (https://host), so that it reports its health and
+#                           versions there. Needs --pulse-code-file.
+#    --pulse-code-file FILE a file holding the one-time enrolment code Pulse
+#                           issued for this sensor; it is deleted once used
 #    -h, --help             show this help
 #
 #  Re-running the script upgrades the node's own files and re-applies the
@@ -44,6 +49,7 @@ SRC_DIR="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd 
 readonly SRC_DIR
 readonly NODE_PREFIX="/opt/zeek-node"
 readonly ZEEK_PREFIX="/opt/zeek"
+readonly NODE_STATE_DIR="/var/lib/zeek-node"
 readonly CONFIG_DIR="/etc/zeek-node"
 readonly LOG_FILE="/var/log/zeek-node-install.log"
 
@@ -57,6 +63,8 @@ CONFIG_FILE="${CONFIG_DIR}/zeek-node.conf"
 ZEEK_SERIES="9.0"
 WAZUH_VERSION="4.14.11-1"
 FIREWALL_CIDR=""
+PULSE_URL=""
+PULSE_CODE_FILE=""
 START=1
 
 ts()  { date -u '+%Y-%m-%dT%H:%M:%SZ'; }
@@ -64,7 +72,7 @@ log() { printf '%s [install] %s\n' "$(ts)" "$*" | tee -a "${LOG_FILE}" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 trap 'die "failed at line ${LINENO}"' ERR
 
-usage() { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while (( $# )); do
     case "$1" in
@@ -73,6 +81,8 @@ while (( $# )); do
         --wazuh-version) WAZUH_VERSION="${2:?}"; shift ;;
         --firewall)      FIREWALL_CIDR="${2:?}"; shift ;;
         --no-start)      START=0 ;;
+        --pulse-url)     PULSE_URL="${2:?}"; shift ;;
+        --pulse-code-file) PULSE_CODE_FILE="${2:?}"; shift ;;
         -h|--help)       usage 0 ;;
         *)               printf 'Unknown option: %s\n' "$1" >&2; usage 2 ;;
     esac
@@ -84,6 +94,11 @@ done
 [[ -z "${FIREWALL_CIDR}" || "${FIREWALL_CIDR}" =~ ^[0-9a-fA-F.:]+/[0-9]{1,3}$ ]] || die "--firewall needs a CIDR, for example 10.20.0.0/24"
 
 # ---------------------------------------------------------------- checks --
+[[ -z "${PULSE_URL}${PULSE_CODE_FILE}" || ( -n "${PULSE_URL}" && -f "${PULSE_CODE_FILE}" ) ]] ||
+    die "--pulse-url and --pulse-code-file go together, and the code file must exist"
+[[ -z "${PULSE_URL}" || "${PULSE_URL}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || die "--pulse-url must be https://host or https://host:port"
+[[ -z "${PULSE_CODE_FILE}" ]] || PULSE_CODE_FILE="$(readlink -f -- "${PULSE_CODE_FILE}")"
+
 preflight() {
     (( EUID == 0 )) || { echo "Run as root: sudo $0" >&2; exit 1; }
     touch "${LOG_FILE}"; chmod 0640 "${LOG_FILE}"
@@ -125,7 +140,7 @@ fetch_key() {   # $1 = URL, $2 = fingerprint, $3 = keyring path
 install_packages() {
     log "installing base packages"
     apt-get update -q
-    apt-get install -y -q --no-install-recommends ca-certificates curl gpg ethtool iproute2 procps python3 logrotate
+    apt-get install -y -q --no-install-recommends ca-certificates curl gpg ethtool iproute2 procps python3 logrotate openssl
 
     log "adding the Zeek and Wazuh repositories (keys checked against pinned fingerprints)"
     fetch_key "${ZEEK_REPO_BASE}/Release.key" "${ZEEK_KEY_FINGERPRINT}" /usr/share/keyrings/zeek.gpg
@@ -167,11 +182,21 @@ install_files() {
         useradd --system --gid zeek --home-dir "${ZEEK_PREFIX}" --no-create-home --shell /usr/sbin/nologin zeek
     fi
 
+    # zeek-sync sends the sensor's reports to Pulse. It is in the zeek group
+    # so that it can read Zeek's health record and logs; it owns nothing but
+    # its own state directory, which holds the sensor's signing key.
+    getent group zeek-sync >/dev/null || groupadd --system zeek-sync
+    if ! getent passwd zeek-sync >/dev/null; then
+        useradd --system --gid zeek-sync --groups zeek --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin zeek-sync
+    fi
+    install -d -m 0750 -o root -g zeek "${NODE_STATE_DIR}"
+    install -d -m 0700 -o zeek-sync -g zeek-sync "${NODE_STATE_DIR}/sync"
+
     install -d -m 0755 -o root -g root "${NODE_PREFIX}" "${NODE_PREFIX}/bin" "${NODE_PREFIX}/lib"
     install -m 0755 -o root -g root "${SRC_DIR}"/bin/zeek-node-* "${SRC_DIR}"/bin/wazuh-agent-configure "${NODE_PREFIX}/bin/"
     install -m 0644 -o root -g root "${SRC_DIR}/VERSION" "${NODE_PREFIX}/VERSION"
     install -m 0644 -o root -g root "${SRC_DIR}/lib/common.sh" "${SRC_DIR}/lib/intel-lists.conf" \
-        "${SRC_DIR}/lib/ics-packages.conf" "${NODE_PREFIX}/lib/"
+        "${SRC_DIR}/lib/ics-packages.conf" "${SRC_DIR}/lib/managed-settings.conf" "${NODE_PREFIX}/lib/"
     rm -f "${NODE_PREFIX}/bin/zeek-node-run" "${NODE_PREFIX}/bin/zeek-node-supervise"   # container only
 
     install -d -m 0755 -o root -g root "${ZEEK_PREFIX}/share/zeek/site/ukcd"
@@ -185,7 +210,8 @@ install_files() {
 
     local u
     for u in zeek-nic-tune.service zeek.service zeek-health.service zeek-health.timer \
-             zeek-recover.service zeek-intel-sync.service zeek-intel-sync.timer; do
+             zeek-recover.service zeek-intel-sync.service zeek-intel-sync.timer \
+             zeek-sync.service zeek-sync.timer; do
         install -m 0644 -o root -g root "${SRC_DIR}/systemd/${u}" "/etc/systemd/system/${u}"
     done
     install -d -m 0755 /etc/systemd/system/wazuh-agent.service.d
@@ -247,6 +273,8 @@ start_services() {
     else
         systemctl enable zeek-intel-sync.timer >/dev/null
     fi
+    # The report to Pulse runs only on an enrolled sensor.
+    if [[ -e "${NODE_STATE_DIR}/sync/sensor.json" ]]; then systemctl enable zeek-sync.timer >/dev/null; fi
     (( START )) || { log "--no-start: services enabled but not started"; return 0; }
 
     log "starting Zeek"
@@ -268,6 +296,27 @@ start_services() {
         log "WARNING: the Wazuh agent has not connected yet; see /var/ossec/logs/ossec.log"
     fi
     runuser -u zeek -- "${ZEEK_PREFIX}/bin/zeekctl" status | tee -a "${LOG_FILE}" >&2 || true
+    if [[ -e "${NODE_STATE_DIR}/sync/sensor.json" ]]; then systemctl start zeek-sync.timer; fi
+}
+
+# --------------------------------------------------------------- Pulse --
+# Enrol the sensor with Pulse when asked to. A sensor that cannot be
+# enrolled is still installed and still monitors: enrolment can be run
+# again at any time with zeek-node-sync enrol.
+enrol_with_pulse() {
+    [[ -n "${PULSE_URL}" ]] || return 0
+    local force=()
+    [[ -e "${NODE_STATE_DIR}/sync/sensor.json" ]] && force=(--force)
+    log "enrolling the sensor with Pulse at ${PULSE_URL}"
+    if ZEEK_NODE_CONFIG="${CONFIG_FILE}" "${NODE_PREFIX}/bin/zeek-node-sync" enrol --url "${PULSE_URL}" \
+            --code-file "${PULSE_CODE_FILE}" "${force[@]}" 2>&1 | tee -a "${LOG_FILE}" >&2; then
+        # A code works once: do not leave it lying about.
+        rm -f -- "${PULSE_CODE_FILE}"
+        if (( START )); then "${NODE_PREFIX}/bin/zeek-node-sync" checkin --now 2>&1 | tee -a "${LOG_FILE}" >&2 || true; fi
+    else
+        log "WARNING: the sensor is NOT enrolled with Pulse (above). It is installed and monitoring;"
+        log "WARNING: run ${NODE_PREFIX}/bin/zeek-node-sync enrol --url ${PULSE_URL} with a fresh code to try again."
+    fi
 }
 
 main() {
@@ -279,6 +328,7 @@ main() {
     configure_firewall
     configure
     start_services
+    enrol_with_pulse
     log "done"
 }
 

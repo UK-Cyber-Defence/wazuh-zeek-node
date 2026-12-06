@@ -1,0 +1,48 @@
+# UK Cyber Defence Zeek node: report to Pulse (each minute; a report is
+# sent only when one is due, normally every five minutes). The sensor only
+# calls out, with one HTTPS request; nothing here listens. Runs as zeek-sync,
+# which can read Zeek's health record, logs and settings, can change none of
+# them, and alone can read the sensor's signing key.
+[Unit]
+Description=Zeek node: report to Pulse
+Documentation=https://github.com/UK-Cyber-Defence/wazuh-zeek-node
+After=network-online.target
+Wants=network-online.target
+# Only once the sensor is enrolled, and not after Pulse has revoked it.
+ConditionPathExists=/var/lib/zeek-node/sync/sensor.json
+ConditionPathExists=!/var/lib/zeek-node/sync/revoked
+
+[Service]
+Type=oneshot
+User=zeek-sync
+Group=zeek-sync
+SupplementaryGroups=zeek
+UMask=0077
+ExecStart=/opt/zeek-node/bin/zeek-node-sync checkin
+# 1 = Pulse could not be reached or refused the report: logged, tried again
+# at the next interval. Never a reason to touch Zeek.
+SuccessExitStatus=1
+TimeoutStartSec=120
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/zeek-node/sync
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources

@@ -283,6 +283,18 @@ The lists to convert are named in [`lib/intel-lists.conf`](lib/intel-lists.conf)
 | Refresh intel now | `sudo systemctl start zeek-intel-sync` | `docker compose exec -u zeek zeek /opt/zeek-node/bin/zeek-node-intel-sync` |
 | Apply configuration | `sudo systemctl restart zeek wazuh-agent` | `docker compose up -d --force-recreate` |
 
+**Reporting to Pulse.** A sensor can report itself to the Pulse portal, where it then appears on the client's dashboard with its health, packet loss, versions and last contact. In Pulse, staff add the sensor to the client with the same name as `ZEEK_SENSOR_NAME`, and Pulse issues a one-time enrolment code. On the sensor:
+
+```bash
+sudo /opt/zeek-node/bin/zeek-node-sync enrol --url https://pulse.cyber-defence.io
+```
+
+and type the code at the prompt (or give `install.sh` `--pulse-url` and `--pulse-code-file`, which deletes the file once the code is used). Enrolment makes a signing key that never leaves the sensor and registers its public half with Pulse. From then on a timer sends one HTTPS request to Pulse about every five minutes, signed with that key. The sensor only calls out: nothing listens, and the only new requirement is outbound HTTPS from the management interface to Pulse.
+
+The report holds the sensor's health record, the versions of the sensor, Zeek and the agent, the capture interfaces and measured packet loss, and whether the agent is connected. At enrolment the sensor also sends the present values of the settings listed in `lib/managed-settings.conf`, so that Pulse shows the sensor as it is. It never sends traffic, logs, the Wazuh enrolment password or its own key. This release reports only: settings are still changed on the sensor, not from Pulse. Reporting is for bare-metal installations; the Docker deployment does not report to Pulse yet.
+
+The Pulse module that receives these reports is being built to the same specification; until it is in service there is nothing to enrol with, and a sensor that is not enrolled sends nothing. If Pulse cannot be reached, or revokes the sensor, the sensor carries on monitoring exactly as before; only what Pulse shows is affected. `sudo /opt/zeek-node/bin/zeek-node-sync status` says whether the sensor is enrolled and how the last report went.
+
 **Releases.** Each release is a tag on `main` (`v1.0.0-beta.2`, for example) and a GitHub Release, and `CHANGELOG.md` says what changed in it and what needs doing when updating. Install a release, not whatever `main` holds that day: after cloning, run `git checkout v<version>` with the latest version from the [releases page](https://github.com/UK-Cyber-Defence/wazuh-zeek-node/releases). The version a sensor runs is in `/opt/zeek-node/VERSION` and in the `version` field of every health record, so it can be read on the managers. To update a sensor, read the new release's notes and then:
 
 ```bash
@@ -298,6 +310,8 @@ The health check reports `ok`, `degraded` (log disk over 90% full) or `down` (a 
 ## Security
 
 The node is built to be safe to place on a sensitive network segment. Zeek never runs as root: it has only the capabilities needed to capture, and on bare metal its unit is sandboxed (read-only system, private `/tmp`, no new privileges, restricted address families and kernel interfaces). All Zeek ports (cluster communication, metrics and WebSocket) listen on the loopback interface only, and the capture interfaces are brought up with ARP off. The Wazuh agent refuses remote commands and has active response disabled, so nothing on the sensor can be run from a manager. Package repositories are trusted only through pinned key fingerprints, and only the agent package may come from the Wazuh repository. The configuration is parsed rather than executed and refused if anyone but root can write it; the enrolment password is readable by root alone and is never written to the configuration or logs; the digest salt is random per sensor. Zeek's notice e-mails are disabled. Optionally, the installer locks the host down with UFW.
+
+**Reports to Pulse.** They are sent by an account, `zeek-sync`, that can read Zeek's records and the sensor's settings and change nothing. Each request is signed with an Ed25519 key readable by that account alone, over the method, path, time, a random nonce and the body, so a request cannot be altered or replayed, and Pulse holds only the public key. The sensor verifies Pulse's certificate, follows no redirect, and treats every answer as data: nothing received from Pulse is executed, and this release accepts no configuration from it.
 
 Two things are left to the operator: keep the capture interfaces free of IP addresses, and keep management access (SSH) restricted to the management network, which `--firewall` does on bare metal.
 
