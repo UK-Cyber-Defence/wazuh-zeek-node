@@ -2,6 +2,19 @@
 
 Every release of the Zeek node is described here. Versions follow [Semantic Versioning](https://semver.org/): while the version carries a `-beta` suffix the sensor is not yet recommended for general deployment, and settings may still change between releases. Each release is a tag on `main` named after the version (`1.0.0-beta.3`); the version a sensor runs is in `/opt/zeek-node/VERSION` and in every health record.
 
+## [1.0.0-beta.4] - unreleased
+
+### Added
+
+- **Automatic operating system updates on bare metal.** Two new settings, `OS_AUTO_UPDATES` (default `yes`) and `OS_AUTO_REBOOT` (default `no`). The installer sets up `unattended-upgrades` to install Ubuntu's security updates every day. Zeek and the Wazuh agent are excluded by name and are never changed this way. The sensor restarts by itself only if `OS_AUTO_REBOOT` gives a time. `zeek-node-os-updates` applies the two settings after a change. The Docker deployment ignores both settings.
+- On bare metal the health record has two new fields: `os_updates` (`on` or `off`) and `reboot_required` (`yes` or `no`). A sensor with `OS_AUTO_UPDATES=yes` on which automatic updates are not in place reports itself as degraded. A waiting restart does not. The Docker deployment reports neither field.
+- `tests/os-updates-tests.sh`.
+
+### Needs action when updating
+
+- After this update a bare-metal sensor installs Ubuntu's security updates by itself. It does not restart itself: watch `reboot_required` in its health record, or set `OS_AUTO_REBOOT` to a time. To leave the operating system as it is, add `OS_AUTO_UPDATES=no` to the configuration before running `install.sh`.
+- Automatic updates need a route from the management interface to Ubuntu's package servers.
+
 ## [1.0.0-beta.3] - 2026-12-06
 
 ### Added

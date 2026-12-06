@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  UK Cyber Defence - Zeek node: automatic operating system updates
+# -----------------------------------------------------------------------------
+#  Usage : zeek-node-os-updates [--status]
+#
+#  Applies OS_AUTO_UPDATES and OS_AUTO_REBOOT from the sensor configuration.
+#  install.sh runs it; run it again (as root) after changing either setting.
+#  For a sensor installed on the host with install.sh only: the Docker
+#  deployment leaves the host's operating system to whoever runs the host.
+#
+#  OS_AUTO_UPDATES=yes  installs unattended-upgrades if it is missing and
+#        writes one apt configuration file of the sensor's own, which turns
+#        on the daily run. What is installed is what the operating system's
+#        own unattended-upgrades configuration allows, which on Ubuntu and
+#        Debian is their security updates; this script does not widen it.
+#        Zeek and the Wazuh agent are excluded by name as well: they only
+#        change when the sensor is updated, whether or not they are held.
+#  OS_AUTO_UPDATES=no   removes that file. The package, and whatever the
+#        operating system was set to do before, are left alone.
+#  OS_AUTO_REBOOT       "no" (the default): never restart; the health
+#        record says a restart is needed. HH:MM (the sensor's local time):
+#        restart the sensor at that time when an update needs it, a new
+#        kernel for example.
+#
+#  --status prints "on" when the sensor's apt configuration file and
+#  unattended-upgrades are both in place, and "off" otherwise; any user.
+#
+#  Exit status: 0 applied (or --status printed), 1 failed.
+# =============================================================================
+
+set -Eeuo pipefail
+IFS=$'\n\t'
+umask 022
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
+declare -rx SCRIPT_NAME="zeek-node-os-updates"
+
+# shellcheck source=../lib/common.sh
+source "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../lib/common.sh"
+
+if [[ "${1:-}" == "--status" ]]; then
+    os_updates_state
+    exit 0
+fi
+[[ $# -eq 0 ]] || die "usage: zeek-node-os-updates [--status]"
+in_container && die "this is the container: operating system updates belong to the host, and are not set from here"
+(( EUID == 0 )) || die "run as root"
+
+load_config
+validate_zeek_config
+
+if [[ "${CFG[OS_AUTO_UPDATES]}" != yes ]]; then
+    if [[ -e "${OS_UPDATES_APT_CONF}" ]]; then
+        rm -f -- "${OS_UPDATES_APT_CONF}"
+        log "OS_AUTO_UPDATES=no: removed ${OS_UPDATES_APT_CONF}; the operating system's own update settings now apply"
+    else
+        log "OS_AUTO_UPDATES=no: automatic updates are not set up by the sensor"
+    fi
+    exit 0
+fi
+
+if ! command -v unattended-upgrade >/dev/null; then
+    log "installing unattended-upgrades"
+    apt-get install -y -qq --no-install-recommends unattended-upgrades >/dev/null ||
+        die "could not install unattended-upgrades; automatic updates are NOT set up"
+fi
+
+reboot="false"; reboot_time="03:30"
+if [[ "${CFG[OS_AUTO_REBOOT]}" != no ]]; then reboot="true"; reboot_time="${CFG[OS_AUTO_REBOOT]}"; fi
+
+# apt reads the files in apt.conf.d in name order and a later value replaces
+# an earlier one, so this file (99) has the last word on the values it
+# sets. List values (the blacklist) are added to, not replaced.
+tmp="$(mktemp "${OS_UPDATES_APT_CONF}.XXXXXX")"
+trap 'rm -f -- "${tmp}"' EXIT
+cat > "${tmp}" <<CONF
+// Written by zeek-node-os-updates from OS_AUTO_UPDATES and OS_AUTO_REBOOT
+// in the sensor configuration. Do not edit: change those settings and run
+// ${NODE_PREFIX}/bin/zeek-node-os-updates.
+APT::Periodic::Enable "1";
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+// Zeek and the agent change only when the sensor is updated.
+Unattended-Upgrade::Package-Blacklist { "zeek"; "wazuh-agent"; };
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Automatic-Reboot "${reboot}";
+Unattended-Upgrade::Automatic-Reboot-Time "${reboot_time}";
+CONF
+chmod 0644 -- "${tmp}"
+mv -f -- "${tmp}" "${OS_UPDATES_APT_CONF}"
+trap - EXIT
+
+# The configuration must be one unattended-upgrades accepts, and must leave
+# it something to install from.
+if ! out="$(unattended-upgrade --dry-run --debug 2>&1)"; then
+    printf '%s\n' "${out}" | tail -n 20 >&2
+    rm -f -- "${OS_UPDATES_APT_CONF}"
+    die "unattended-upgrades does not accept the configuration; automatic updates are NOT set up"
+fi
+origins="$(sed -n 's/^Allowed origins are: *//p' <<< "${out}" | head -n 1)"
+[[ -n "${origins}" ]] ||
+    log "WARNING: unattended-upgrades lists no origin to install from: nothing will be updated until /etc/apt/apt.conf.d/50unattended-upgrades names one"
+
+# A file that sorts after this one could still turn the daily run off.
+for key in APT::Periodic::Enable APT::Periodic::Unattended-Upgrade; do
+    value="$(apt-config dump "${key}" 2>/dev/null | sed -n 's/^[^"]*"\(.*\)";$/\1/p' | tail -n 1)"
+    [[ "${value}" == 1 ]] ||
+        log "WARNING: ${key} is \"${value}\", not \"1\": another file in /etc/apt/apt.conf.d overrides this one, and updates will not run"
+done
+
+# The daily runs are started by apt's own timers.
+if [[ -d /run/systemd/system ]]; then
+    systemctl enable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 ||
+        log "WARNING: could not enable apt-daily.timer and apt-daily-upgrade.timer; updates will not run until they are enabled"
+fi
+
+if [[ "${reboot}" == true ]]; then
+    log "automatic updates are on; the sensor restarts at ${reboot_time} when an update needs it"
+else
+    log "automatic updates are on; the sensor never restarts itself (OS_AUTO_REBOOT=no)"
+fi
+log "installing from: ${origins:-nothing}"

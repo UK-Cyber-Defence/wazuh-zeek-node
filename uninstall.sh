@@ -24,6 +24,9 @@ units=(zeek-health.timer zeek-intel-sync.timer zeek-sync.timer zeek-health.servi
 systemctl disable --now "${units[@]}" >/dev/null 2>&1 || true
 for u in "${units[@]}"; do rm -f "/etc/systemd/system/${u}"; done
 rm -f /etc/systemd/system/wazuh-agent.service.d/zeek-node.conf /etc/logrotate.d/zeek-node
+# The automatic-update settings made by install.sh. unattended-upgrades stays
+# installed, with the operating system's own settings.
+rm -f /etc/apt/apt.conf.d/99zeek-node-auto-upgrades
 rmdir /etc/systemd/system/wazuh-agent.service.d 2>/dev/null || true
 systemctl daemon-reload
 rm -rf /opt/zeek-node /opt/zeek/share/zeek/site/ukcd /opt/zeek/share/zeek/site/ukcd-local.zeek

@@ -128,6 +128,8 @@ Both deployments read the same keys: on bare metal from `/etc/zeek-node/zeek-nod
 | `WAZUH_LOGS` | `default` | Zeek logs forwarded to Wazuh; see [below](#what-is-sent-to-wazuh). |
 | `WAZUH_EPS` | `500` | Events per second the agent may send (at most 1,000). |
 | `WAZUH_HOST_MONITORING` | `yes` (bare metal), `no` (Docker) | File integrity monitoring, SCA, rootcheck, inventory and journald for the sensor host itself. |
+| `OS_AUTO_UPDATES` | `yes` | Bare metal only. Install the operating system's security updates automatically every day. Zeek and the agent are never changed this way. Apply a change with `zeek-node-os-updates`. |
+| `OS_AUTO_REBOOT` | `no` | Bare metal only. `no` never restarts the sensor; the health record reports that a restart is needed. A time (`HH:MM`, the sensor's local time) restarts it at that time when an update needs it. Apply a change with `zeek-node-os-updates`. |
 
 ## Installing on bare metal
 
@@ -305,7 +307,9 @@ docker compose build --pull && docker compose up -d  # Docker
 
 While the version carries a `-beta` suffix, settings may still change between releases. Security problems are reported as `SECURITY.md` describes.
 
-The health check reports `ok`, `degraded` (log disk over 90% full) or `down` (a Zeek node not running); the managers alert on the last two (150118, 150119). Zeek patch releases in the 9.0 series arrive with `apt upgrade` on bare metal and with `docker compose build --pull` in Docker. The Wazuh agent version is pinned and held: raise it with `--wazuh-version` (or the `WAZUH_AGENT_VERSION` build argument) only after the managers have been upgraded, because an agent must never be newer than its manager.
+**Operating system updates.** A sensor installed on the host keeps its operating system patched by itself. With `OS_AUTO_UPDATES=yes`, which is the default, the installer sets up `unattended-upgrades` to run every day and install what Ubuntu's own configuration of it allows, which is Ubuntu's security updates. Zeek and the Wazuh agent are excluded by name, so an automatic update never changes either. The sensor does not restart itself: when an update needs a restart, a new kernel for example, the `reboot_required` field of the health record says `yes` until someone restarts it. To have it restart by itself, set `OS_AUTO_REBOOT` to a time (`03:30`, in the sensor's local time); it sees nothing while it restarts. After changing either setting, apply it with `sudo /opt/zeek-node/bin/zeek-node-os-updates`. A sensor with no route to Ubuntu's package servers cannot update itself: set `OS_AUTO_UPDATES=no` and patch it another way. None of this applies to the Docker deployment, where the host's operating system is patched by whoever runs the host and the images are rebuilt with `docker compose build --pull`.
+
+The health check reports `ok`, `degraded` (log disk over 90% full, or `OS_AUTO_UPDATES=yes` on a sensor where automatic updates are not set up) or `down` (a Zeek node not running); the managers alert on the last two (150118, 150119). Zeek patch releases in the 9.0 series are installed by hand, with `sudo apt update && sudo apt full-upgrade -y && sudo systemctl restart zeek` on bare metal and with `docker compose build --pull` in Docker. The Wazuh agent version is pinned and held: raise it with `--wazuh-version` (or the `WAZUH_AGENT_VERSION` build argument) only after the managers have been upgraded, because an agent must never be newer than its manager.
 
 ## Security
 
@@ -313,7 +317,7 @@ The node is built to be safe to place on a sensitive network segment. Zeek never
 
 **Reports to Pulse.** They are sent by an account, `zeek-sync`, that can read Zeek's records and the sensor's settings and change nothing. Each request is signed with an Ed25519 key readable by that account alone, over the method, path, time, a random nonce and the body, so a request cannot be altered or replayed, and Pulse holds only the public key. The sensor verifies Pulse's certificate, follows no redirect, and treats every answer as data: nothing received from Pulse is executed, and this release accepts no configuration from it.
 
-Two things are left to the operator: keep the capture interfaces free of IP addresses, and keep management access (SSH) restricted to the management network, which `--firewall` does on bare metal.
+On bare metal the operating system's security updates are installed automatically unless `OS_AUTO_UPDATES=no`. Three things are left to the operator: keep the capture interfaces free of IP addresses, keep management access (SSH) restricted to the management network, which `--firewall` does on bare metal, and restart the sensor when its health record says an update needs it, unless `OS_AUTO_REBOOT` gives a time.
 
 ## Testing
 
@@ -324,6 +328,8 @@ sudo tests/run-tests.sh /path/to/UK-Cyber-Defence/wazuh
 ```
 
 The capture includes Modbus writes, a DNP3 direct-operate command and a Modbus exception, which Zeek's own analysers decode, so the ICS rules are tested without the ICSNPP parsers. The workflow's `ics-parsers` job builds the image with every pinned parser, which fails unless each is at its pinned commit and Zeek loads it; `tests/run-tests.sh` does the same unless run with `ICS_PARSERS=no`. How each parser's records map to `ics_wazuh.log` was checked against the sample captures the ICSNPP projects publish.
+
+`tests/os-updates-tests.sh` tests automatic operating system updates in a clean Ubuntu container: the configuration `unattended-upgrades` ends up with for each setting, and what the health record then says. It does not exercise the daily run itself, which needs systemd.
 
 The GitHub workflow runs the same test, with `shellcheck` and Python checks, on every push and weekly.
 
@@ -337,7 +343,7 @@ If nothing reaches Wazuh, check in order that Zeek sees traffic (`capture_loss.l
 |---|---|
 | `install.sh`, `uninstall.sh` | Bare-metal installer and remover. |
 | `compose.yaml`, `docker/` | Docker Compose file and the two images. |
-| `bin/` | `zeek-node-configure` (Zeek configuration), `wazuh-agent-configure` (agent configuration), `zeek-node-nic-tune`, `zeek-node-health`, `zeek-node-intel-sync`, `zeek-node-touch-logs`, `zeek-node-ics-install` (ICS parsers), and the container entrypoints. |
+| `bin/` | `zeek-node-configure` (Zeek configuration), `wazuh-agent-configure` (agent configuration), `zeek-node-nic-tune`, `zeek-node-health`, `zeek-node-intel-sync`, `zeek-node-touch-logs`, `zeek-node-ics-install` (ICS parsers), `zeek-node-os-updates` (automatic operating system updates, bare metal), and the container entrypoints. |
 | `lib/` | Shared shell functions, configuration parsing and validation; the intel list table; the pinned ICS parsers. |
 | `zeek/site/` | Site policy and the UK Cyber Defence Zeek scripts. |
 | `systemd/` | Units, the agent drop-in and the logrotate file. |

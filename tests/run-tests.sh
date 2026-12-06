@@ -307,6 +307,14 @@ if compose exec -T zeek /opt/zeek-node/bin/zeek-node-health --status 2>/dev/null
 else
     printf '  FAIL %-16s %s\n' "health" "the record carries version ${want_version}"; fail=1
 fi
+# In Docker the sensor cannot see the host: it says nothing about the host's
+# operating system updates, and is not degraded for want of them.
+health_now="$(compose exec -T zeek /opt/zeek-node/bin/zeek-node-health --status 2>/dev/null || true)"
+if grep -qF '"health":"ok"' <<< "${health_now}" && ! grep -q 'os_updates\|reboot_required' <<< "${health_now}"; then
+    printf '  PASS %-16s %s\n' "health" "the container reports nothing about the host's updates"
+else
+    printf '  FAIL %-16s %s\n' "health" "the container reports nothing about the host's updates"; fail=1
+fi
 
 # On failure, show what Zeek wrote and what the agent reported, so a
 # failure in CI can be traced to the stage that lost the record.

@@ -10,13 +10,20 @@
 #
 #    {"ts":"...","_path":"zeek_health","_sensor":"...","_client":"...",
 #     "health":"ok|degraded|down","nodes_running":5,"nodes_total":5,
-#     "crashed":"worker-eth1-2","disk_used_pct":41,"message":"..."}
+#     "crashed":"worker-eth1-2","disk_used_pct":41,
+#     "os_updates":"on|off","reboot_required":"yes|no","message":"..."}
+#
+#  os_updates and reboot_required are written on a sensor installed on the
+#  host, and left out by the Docker deployment, which cannot see the host.
+#  reboot_required says that an installed update is waiting for a restart.
 #
 #  --status runs no checks: it reports the latest result and exits non-zero
 #  if it is "down" or more than 15 minutes old (the container health check).
 #  The result key is "health", not "status", which Wazuh reserves.
 #
-#  Exit status: 0 healthy, 1 degraded (disk), 2 nodes crashed or stopped.
+#  Exit status: 0 healthy, 1 degraded (the log disk 90% full, or
+#  OS_AUTO_UPDATES=yes but automatic updates not in place), 2 nodes crashed
+#  or stopped.
 #  Run as the zeek user.
 # =============================================================================
 
@@ -64,10 +71,26 @@ elif (( disk_pct >= DISK_WARN_PCT )); then
     status="degraded"; rc=1; message="log disk ${disk_pct}% full"
 fi
 
-line="$(printf '{"ts":"%s","_path":"zeek_health","_sensor":"%s",%s"version":"%s","health":"%s","nodes_running":%d,"nodes_total":%d,"crashed":"%s","disk_used_pct":%d,"message":"%s"}' \
+# Operating system updates, on a sensor installed on the host: whether the
+# daily run is set up, and whether an installed update is waiting for a
+# restart. A waiting restart does not make the sensor degraded. The Docker
+# deployment cannot see the host and reports neither field.
+os_fields=""
+if ! in_container; then
+    os_updates="$(os_updates_state)"
+    reboot_required="no"
+    [[ -e "${REBOOT_REQUIRED_FILE}" ]] && reboot_required="yes"
+    os_fields="\"os_updates\":\"${os_updates}\",\"reboot_required\":\"${reboot_required}\","
+    if [[ "${status}" == ok && "${CFG[OS_AUTO_UPDATES]}" == yes && "${os_updates}" == off ]]; then
+        status="degraded"; rc=1
+        message="OS_AUTO_UPDATES=yes but automatic updates are not set up (run zeek-node-os-updates as root)"
+    fi
+fi
+
+line="$(printf '{"ts":"%s","_path":"zeek_health","_sensor":"%s",%s"version":"%s","health":"%s","nodes_running":%d,"nodes_total":%d,"crashed":"%s","disk_used_pct":%d,%s"message":"%s"}' \
     "$(ts)" "$(json_escape "${CFG[ZEEK_SENSOR_NAME]}")" \
     "${CFG[ZEEK_CLIENT]:+\"_client\":\"$(json_escape "${CFG[ZEEK_CLIENT]}")\",}" \
-    "${SENSOR_VERSION}" "${status}" "${running}" "${total}" "$(json_escape "${crashed}")" "${disk_pct}" "$(json_escape "${message}")")"
+    "${SENSOR_VERSION}" "${status}" "${running}" "${total}" "$(json_escape "${crashed}")" "${disk_pct}" "${os_fields}" "$(json_escape "${message}")")"
 
 printf '%s\n' "${line}" > "${STATE_FILE}.tmp" && mv -f -- "${STATE_FILE}.tmp" "${STATE_FILE}"
 
