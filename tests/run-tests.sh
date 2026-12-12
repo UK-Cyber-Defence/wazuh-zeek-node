@@ -403,9 +403,12 @@ fs_check "the database still belongs to zeek" '[[ -z "$(zx sh -c "find /var/lib/
 # own settings give the hosts. Checked in Zeek's own logs: log, then every
 # text one record must hold.
 role_check() {   # $1 = description, $2 = log, rest = texts that one line must all contain
-    local what="$1" file="/opt/zeek/logs/current/$2"; shift 2
+    # Zeek moves its logs out of "current" on the hour, so a test that runs
+    # across the hour finds the records in the day's archive instead.
+    local what="$1" file="${2%.log}"; shift 2
     # shellcheck disable=SC2016  # expanded inside the container
-    if zx sh -c 'f=$1; shift; out=$(cat "$f") || exit 1
+    if zx sh -c 'n=$1; shift
+                   out=$( { zcat -f /opt/zeek/logs/2*/"$n".*.log.gz 2>/dev/null; cat "/opt/zeek/logs/current/$n.log" 2>/dev/null; } ) || true
                    for t in "$@"; do out=$(printf "%s\n" "$out" | grep -F -- "$t") || exit 1; done' sh "${file}" "$@" 2>/dev/null; then
         printf '  PASS %-16s %s\n' "site roles" "${what}"
     else

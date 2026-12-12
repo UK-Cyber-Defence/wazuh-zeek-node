@@ -33,8 +33,10 @@ ZEEK_LOCAL_ZONES=
 # Defaults to the host name. Letters, digits, dot, dash, underscore.
 ZEEK_SENSOR_NAME=
 
-# Client short code as stored in Pulse (for example CUST). Added to every
-# log record as _client and used for the default agent group Linux_<code>.
+# A short code for the site or organisation (for example CUST). Added to
+# every log record as _client and used for the default agent group
+# Linux_<code>. Optional with your own Wazuh. A UK Cyber Defence deployment
+# uses the client's short code as stored in Pulse.
 ZEEK_CLIENT=
 
 # Days to keep compressed Zeek log archives on the sensor.
@@ -144,8 +146,10 @@ OS_AUTO_REBOOT=no
 
 # ----------------------------------------------------------- Wazuh agent ----
 
-# Wazuh manager the agent reports to (through the HAProxy load balancers).
-WAZUH_MANAGER=xdr.hedsec.cyber-defence.io
+# The Wazuh manager the agent reports to, or the load balancer in front of
+# the managers. Required: there is no default. A UK Cyber Defence deployment
+# uses xdr.hedsec.cyber-defence.io.
+WAZUH_MANAGER=
 WAZUH_MANAGER_PORT=1514
 
 # Enrolment service. Defaults to WAZUH_MANAGER.

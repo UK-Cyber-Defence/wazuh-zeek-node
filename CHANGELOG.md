@@ -9,6 +9,11 @@ Every release of the Zeek node is described here. Versions follow [Semantic Vers
 - **Zeek's own ports are bound to the loopback address explicitly.** The cluster this edition runs already listened on the loopback address only, which the end-to-end test now checks; the setting is written so that it cannot change with a different layout. The Raspberry Pi edition, which runs Zeek standalone, did listen on every address and is fixed in its own 1.0.0-beta.4.
 - **The check of downloaded signing keys accepted a file carrying a second key.** The installer, both Docker images compared the first fingerprint in the key file with the pinned one and then trusted the whole file, so the genuine key followed by another key passed and both were trusted. `tools/pinned-key.sh` now refuses any file that does not hold exactly the one pinned key, and writes a keyring holding that key alone. `tests/key-tests.sh` tests it.
 
+### Changed
+
+- **`WAZUH_MANAGER` has no default.** It used to default to UK Cyber Defence's managers, so a sensor installed by anyone else pointed at them until told otherwise. It is now required, and the configuration check says so when it is missing.
+- The README says how to deploy with your own Wazuh: the three rule files the manager needs, password enrolment, the agent group, and which settings matter. What is specific to a UK Cyber Defence deployment is in a section of its own.
+
 ### Added
 
 - **Automatic operating system updates on bare metal.** Two new settings, `OS_AUTO_UPDATES` (default `yes`) and `OS_AUTO_REBOOT` (default `no`). The installer sets up `unattended-upgrades` to install Ubuntu's security updates every day. Zeek and the Wazuh agent are excluded by name and are never changed this way. The sensor restarts by itself only if `OS_AUTO_REBOOT` gives a time. `zeek-node-os-updates` applies the two settings after a change. The Docker deployment ignores both settings.
@@ -18,6 +23,7 @@ Every release of the Zeek node is described here. Versions follow [Semantic Vers
 
 ### Needs action when updating
 
+- A configuration that does not set `WAZUH_MANAGER` must now set it. For a UK Cyber Defence deployment the value is `xdr.hedsec.cyber-defence.io`. A configuration made from the example file already has the line.
 - After this update a bare-metal sensor installs Ubuntu's security updates by itself. It does not restart itself: watch `reboot_required` in its health record, or set `OS_AUTO_REBOOT` to a time. To leave the operating system as it is, add `OS_AUTO_UPDATES=no` to the configuration before running `install.sh`.
 - Automatic updates need a route from the management interface to Ubuntu's package servers.
 
