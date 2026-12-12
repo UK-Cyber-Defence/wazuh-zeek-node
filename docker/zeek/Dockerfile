@@ -27,15 +27,15 @@ ARG ZEEK_REPO=https://download.opensuse.org/repositories/security:/zeek/xUbuntu_
 # security:zeek OBS project key (expires 2029-01-25)
 ARG ZEEK_KEY_FINGERPRINT=F9FA0223B56B116C363737EF5DA57BDD6DD785CA
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# Accepts the download only if it is exactly the one pinned key.
+COPY tools/pinned-key.sh /usr/local/bin/pinned-key
 RUN --mount=type=secret,id=build_ca,required=false \
     set -eux; \
     apt-get update; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl gpg; \
     ca=(); if [[ -s /run/secrets/build_ca ]]; then ca=(--cacert /run/secrets/build_ca); fi; \
     curl -fsS --proto '=https' --tlsv1.2 "${ca[@]}" -o /tmp/zeek.asc "${ZEEK_REPO}/Release.key"; \
-    fpr="$(gpg --batch --show-keys --with-colons /tmp/zeek.asc | awk -F: '$1 == "fpr" {print $10; exit}')"; \
-    [[ "${fpr}" == "${ZEEK_KEY_FINGERPRINT}" ]] || { echo "Zeek repository key fingerprint mismatch: ${fpr}" >&2; exit 1; }; \
-    gpg --batch --dearmor -o /zeek.gpg /tmp/zeek.asc
+    pinned-key /tmp/zeek.asc "${ZEEK_KEY_FINGERPRINT}" /zeek.gpg
 
 # ----------------------------------------------------------- ICS build ----
 # Builds the parsers pinned in lib/ics-packages.conf with zkg and hands on

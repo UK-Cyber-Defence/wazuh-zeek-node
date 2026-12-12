@@ -4,6 +4,11 @@ Every release of the Zeek node is described here. Versions follow [Semantic Vers
 
 ## [1.0.0-beta.4] - unreleased
 
+### Security
+
+- **Zeek's own ports are bound to the loopback address explicitly.** The cluster this edition runs already listened on the loopback address only, which the end-to-end test now checks; the setting is written so that it cannot change with a different layout. The Raspberry Pi edition, which runs Zeek standalone, did listen on every address and is fixed in its own 1.0.0-beta.4.
+- **The check of downloaded signing keys accepted a file carrying a second key.** The installer, both Docker images compared the first fingerprint in the key file with the pinned one and then trusted the whole file, so the genuine key followed by another key passed and both were trusted. `tools/pinned-key.sh` now refuses any file that does not hold exactly the one pinned key, and writes a keyring holding that key alone. `tests/key-tests.sh` tests it.
+
 ### Added
 
 - **Automatic operating system updates on bare metal.** Two new settings, `OS_AUTO_UPDATES` (default `yes`) and `OS_AUTO_REBOOT` (default `no`). The installer sets up `unattended-upgrades` to install Ubuntu's security updates every day. Zeek and the Wazuh agent are excluded by name and are never changed this way. The sensor restarts by itself only if `OS_AUTO_REBOOT` gives a time. `zeek-node-os-updates` applies the two settings after a change. The Docker deployment ignores both settings.

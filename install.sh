@@ -110,7 +110,7 @@ preflight() {
     [[ "${ID:-}" == ubuntu && "${VERSION_ID:-}" == 26.04 ]] || die "this installer supports Ubuntu 26.04 LTS only (found ${PRETTY_NAME:-unknown})"
     [[ -d /run/systemd/system ]] || die "systemd is not running"
     case "$(dpkg --print-architecture)" in amd64|arm64) ;; *) die "unsupported architecture" ;; esac
-    [[ -f "${SRC_DIR}/lib/common.sh" && -d "${SRC_DIR}/zeek/site/ukcd" ]] || die "run from a complete clone of the repository"
+    [[ -f "${SRC_DIR}/lib/common.sh" && -d "${SRC_DIR}/zeek/site/ukcd" && -x "${SRC_DIR}/tools/pinned-key.sh" ]] || die "run from a complete clone of the repository"
 }
 
 # --------------------------------------------------------------- config --
@@ -130,12 +130,13 @@ ensure_config() {
 
 # ------------------------------------------------------------ packages --
 fetch_key() {   # $1 = URL, $2 = fingerprint, $3 = keyring path
-    local tmp fpr
+    local tmp
     tmp="$(mktemp -d)"
     curl -fsS --proto '=https' --tlsv1.2 --max-time 60 -o "${tmp}/key.asc" "$1"
-    fpr="$(gpg --batch --show-keys --with-colons "${tmp}/key.asc" | awk -F: '$1 == "fpr" {print $10; exit}')"
-    [[ "${fpr}" == "$2" ]] || { rm -rf "${tmp}"; die "key fingerprint mismatch for $1: ${fpr}"; }
-    gpg --batch --yes --dearmor -o "${tmp}/key.gpg" "${tmp}/key.asc"
+    # Exactly one key, with the pinned fingerprint: a file that also carried
+    # another key would otherwise have that key trusted too.
+    "${SRC_DIR}/tools/pinned-key.sh" "${tmp}/key.asc" "$2" "${tmp}/key.gpg" 2>&1 | tee -a "${LOG_FILE}" >&2 ||
+        { rm -rf "${tmp}"; die "the signing key downloaded from $1 was refused"; }
     install -m 0644 -o root -g root "${tmp}/key.gpg" "$3"
     rm -rf "${tmp}"
 }
