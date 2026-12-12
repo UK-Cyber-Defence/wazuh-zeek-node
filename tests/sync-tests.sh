@@ -52,6 +52,7 @@ cat > /etc/zeek-node/zeek-node.conf <<'EOF'
 ZEEK_INTERFACES=eth1
 ZEEK_SENSOR_NAME=oty-pi-01
 ZEEK_CLIENT=otyhea
+WAZUH_MANAGER=manager.example.invalid
 ZEEK_LOCAL_NETS=10.0.0.0/8, 192.168.10.0/24
 ZEEK_ICS_MASTERS=10.20.30.10
 ZEEK_ICS=yes

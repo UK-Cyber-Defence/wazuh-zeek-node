@@ -119,7 +119,7 @@ ensure_config() {
     if [[ ! -f "${CONFIG_FILE}" ]]; then
         install -m 0640 -o root -g root "${SRC_DIR}/config/zeek-node.conf.example" "${CONFIG_FILE}"
         log "installed an example configuration at ${CONFIG_FILE}"
-        log "edit it (at least ZEEK_INTERFACES, ZEEK_LOCAL_NETS, ZEEK_CLIENT), put the Wazuh"
+        log "edit it (at least ZEEK_INTERFACES, ZEEK_LOCAL_NETS, WAZUH_MANAGER), put the Wazuh"
         log "registration password in ${CONFIG_DIR}/wazuh-registration.pass (mode 0600),"
         log "then run this script again"
         exit 3

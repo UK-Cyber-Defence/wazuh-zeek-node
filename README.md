@@ -21,12 +21,14 @@
   <a href="https://docs.zeek.org/">Zeek Docs</a> · <a href="https://documentation.wazuh.com/4.14/">Wazuh Docs</a> · <a href="https://github.com/UK-Cyber-Defence/wazuh">Wazuh Rules</a> · <a href="https://github.com/UK-Cyber-Defence/wazuh-zeek-pinode">Raspberry Pi Edition</a> · <a href="https://github.com/UK-Cyber-Defence/wazuh-zeek-node/issues">Report an issue</a>
 </p>
 
-A network sensor that watches traffic with [Zeek](https://zeek.org/) and reports what it finds to UK Cyber Defence's Wazuh managers. It runs on Ubuntu 26.04 LTS, either installed directly on a server or as two Docker containers, and pairs with the Zeek rules in the public ruleset, [UK-Cyber-Defence/wazuh](https://github.com/UK-Cyber-Defence/wazuh) (`rules/132700-zeek.xml`, `rules/150000-zeek_sensor.xml` and, for industrial control systems, `rules/150200-zeek_ics.xml`).
+A network sensor that watches traffic with [Zeek](https://zeek.org/) and reports what it finds to Wazuh managers: your own, or UK Cyber Defence's for clients of its SOC. It runs on Ubuntu 26.04 LTS, either installed directly on a server or as two Docker containers, and pairs with the Zeek rules in the public ruleset, [UK-Cyber-Defence/wazuh](https://github.com/UK-Cyber-Defence/wazuh) (`rules/132700-zeek.xml`, `rules/150000-zeek_sensor.xml` and, for industrial control systems, `rules/150200-zeek_ics.xml`).
 
 The node captures from a SPAN port or network TAP with Zeek 9.0 (the current long-term support release) using AF_PACKET workers. Zeek writes its logs as JSON and keeps them on the sensor, compressed, for a configurable period. A Wazuh agent on the node forwards the logs the rules need to the managers, where the rules turn them into alerts. Every record carries the sensor's name (`_sensor`), the client short code (`_client`) and the name of its log (`_path`), so it can be traced back once it reaches Graylog and Pulse.
 
 ## Contents
 
+- [Deploying with your own Wazuh](#deploying-with-your-own-wazuh)
+- [UK Cyber Defence deployments](#uk-cyber-defence-deployments)
 - [How it works](#how-it-works)
 - [Requirements and sizing](#requirements-and-sizing)
 - [Configuration](#configuration)
@@ -42,6 +44,60 @@ The node captures from a SPAN port or network TAP with Zeek 9.0 (the current lon
 - [Troubleshooting](#troubleshooting)
 - [Repository layout](#repository-layout)
 - [Licence](#licence)
+
+## Deploying with your own Wazuh
+
+The node is open source and works with any Wazuh 4.14 deployment. Nothing in it contacts UK Cyber Defence unless you configure it to. Three things are needed on the manager, and a handful of settings on the node.
+
+**On the manager**
+
+1. **The rules.** Three files from the public ruleset, [UK-Cyber-Defence/wazuh](https://github.com/UK-Cyber-Defence/wazuh): `rules/132700-zeek.xml`, `rules/150000-zeek_sensor.xml` and `rules/150200-zeek_ics.xml`. They stand alone: 179 rules, numbered 132700 to 132733 and 150000 to 150256, which use Wazuh's built-in JSON decoder and no lists. Check that your own rules do not use those numbers, then copy the files in and restart the manager. On a cluster, do this on the master, which copies custom rules to the workers.
+
+   ```bash
+   git clone https://github.com/UK-Cyber-Defence/wazuh.git
+   sudo install -o wazuh -g wazuh -m 0660 wazuh/rules/132700-zeek.xml wazuh/rules/150000-zeek_sensor.xml \
+       wazuh/rules/150200-zeek_ics.xml /var/ossec/etc/rules/
+   sudo systemctl restart wazuh-manager
+   ```
+
+   The ruleset's own README describes deploying the whole ruleset with its `deploy.sh`, which is another way to the same result.
+
+2. **Enrolment by password.** The node's agent enrols with a password. In the `<auth>` section of the manager's `/var/ossec/etc/ossec.conf` set `<use_password>yes</use_password>`, put the password in `/var/ossec/etc/authd.pass` (owner `root:wazuh`, mode `0640`), and restart the manager. This is the arrangement the end-to-end test uses.
+
+3. **The agent group.** With `ZEEK_CLIENT` empty the agent joins the group `default`, which always exists. If you set `ZEEK_CLIENT=CUST`, the agent asks for the group `Linux_CUST`, and enrolment fails unless that group exists: create it with `sudo /var/ossec/bin/agent_groups -a -g Linux_CUST -q`, or name groups of your own in `WAZUH_AGENT_GROUPS`.
+
+The manager must be the same version as the agent or newer. The installer installs agent 4.14.11; `--wazuh-version` installs another 4.x release to match an older manager.
+
+**On the node**
+
+| Setting | What to put |
+|---|---|
+| `ZEEK_INTERFACES` | The capture interface or interfaces. |
+| `ZEEK_LOCAL_NETS` | Your internal networks. The rules depend on this being right. |
+| `WAZUH_MANAGER` | Your manager, or the load balancer in front of your managers. Required; there is no default. |
+| `WAZUH_REGISTRATION_SERVER` | Only if enrolment is served from a different address. |
+| `WAZUH_MANAGER_CA_FILE` | Recommended: the CA certificate of your manager, so that the agent will not hand the enrolment password to anything else. |
+| `WAZUH_AGENT_GROUPS` | Only if the default described above does not suit. |
+| `ZEEK_CLIENT` | Optional: a short label for the site, added to every record as `_client`. |
+| `ZEEK_DOMAIN_CONTROLLERS` and the other site roles | Before the node goes live, or replication between domain controllers alerts as DCSync. |
+
+Then install as described below. Alerts arrive on your manager under the rule numbers above; every record carries the sensor's name in `_sensor`.
+
+**What contacts whom**
+
+- The agent talks to the manager you name, and to nothing else.
+- Once a day the node downloads threat intelligence lists from the public ruleset on GitHub (`raw.githubusercontent.com`). `ZEEK_INTEL_SYNC=no` turns that off, and `ZEEK_INTEL_BASE_URL` points it at lists of your own in the same format.
+- Reporting to Pulse, UK Cyber Defence's portal, is off. It starts only if the node is enrolled with a code issued from Pulse, which is for UK Cyber Defence's own deployments.
+
+## UK Cyber Defence deployments
+
+A node deployed for a client of UK Cyber Defence's SOC is configured the same way, with these values:
+
+- `WAZUH_MANAGER=xdr.hedsec.cyber-defence.io`.
+- `ZEEK_CLIENT` is the client's short code as stored in Pulse (for example `CUST`). It is added to every record and decides the agent group.
+- The agent group `Linux_<code>` must exist on the managers, or enrolment fails. On the Wazuh master node: `sudo /var/ossec/bin/agent_groups -a -g Linux_CUST -q`.
+- The enrolment password comes from the SOC. Do not put it in email or tickets; copy it straight into the password file.
+- The node is then enrolled with Pulse, with a single-use code issued from Pulse, so that it appears on the client's dashboard (see "Reporting to Pulse").
 
 ## How it works
 
@@ -96,7 +152,7 @@ Both deployments read the same keys: on bare metal from `/etc/zeek-node/zeek-nod
 | `ZEEK_LOCAL_NETS` | RFC 1918 and `fc00::/7` | The client's internal networks. Zeek uses them to tell inbound from outbound, so the rules depend on them being right. |
 | `ZEEK_LOCAL_ZONES` | | Internal DNS zones, for the external-name detection. |
 | `ZEEK_SENSOR_NAME` | host name | Sensor and agent name. |
-| `ZEEK_CLIENT` | | Client short code as stored in Pulse; added to every record and used for the default agent group `Linux_<code>`. |
+| `ZEEK_CLIENT` | | A short code for the site or organisation; added to every record as `_client` and used for the default agent group `Linux_<code>`. Optional with your own Wazuh. A UK Cyber Defence deployment uses the client's short code from Pulse. |
 | `ZEEK_LOG_RETENTION_DAYS` | `30` | Days of compressed log archives kept on the sensor. |
 | `ZEEK_CAPTURE_FILTER` | | Optional BPF filter for all capture. |
 | `ZEEK_AF_PACKET_BUFFER_MB` | `128` | AF_PACKET ring per worker. |
@@ -117,14 +173,14 @@ Both deployments read the same keys: on bare metal from `/etc/zeek-node/zeek-nod
 | `ZEEK_INTEL_BASE_URL` | the public ruleset's `lists/` | Where the indicator lists come from. |
 | `ZEEK_ICS` | `no` | Load the CISA ICSNPP parsers for industrial protocols beyond Zeek's own Modbus, DNP3 and MQTT. |
 | `ZEEK_ICS_REPEAT_MINUTES` | `10` | Minutes for which an identical ICS operation is reported only once. |
-| `WAZUH_MANAGER` | `xdr.hedsec.cyber-defence.io` | The managers, through the HAProxy load balancers. |
+| `WAZUH_MANAGER` | | Required. The Wazuh manager the agent reports to, or the load balancer in front of the managers. There is no default. |
 | `WAZUH_MANAGER_PORT` | `1514` | |
 | `WAZUH_REGISTRATION_SERVER` | `WAZUH_MANAGER` | Enrolment service. |
 | `WAZUH_REGISTRATION_PORT` | `1515` | |
 | `WAZUH_REGISTRATION_PASSWORD_FILE` | `/etc/zeek-node/wazuh-registration.pass` | Enrolment password (bare metal; Docker uses a secret). |
 | `WAZUH_MANAGER_CA_FILE` | | CA certificate of the enrolment service; when set, the agent will not enrol with a manager it cannot verify. |
 | `WAZUH_AGENT_NAME` | `ZEEK_SENSOR_NAME` | |
-| `WAZUH_AGENT_GROUPS` | `Linux_<ZEEK_CLIENT>` | Agent groups; each must exist on the manager. |
+| `WAZUH_AGENT_GROUPS` | `Linux_<ZEEK_CLIENT>`, or `default` without `ZEEK_CLIENT` | Agent groups; each must exist on the manager. |
 | `WAZUH_LOGS` | `default` | Zeek logs forwarded to Wazuh; see [below](#what-is-sent-to-wazuh). |
 | `WAZUH_EPS` | `500` | Events per second the agent may send (at most 1,000). |
 | `WAZUH_HOST_MONITORING` | `yes` (bare metal), `no` (Docker) | File integrity monitoring, SCA, rootcheck, inventory and journald for the sensor host itself. |
@@ -139,7 +195,7 @@ On a fresh Ubuntu 26.04 LTS server, as root:
 git clone https://github.com/UK-Cyber-Defence/wazuh-zeek-node.git
 cd wazuh-zeek-node
 sudo ./install.sh                     # first run installs the example configuration and stops
-sudo vi /etc/zeek-node/zeek-node.conf # set at least ZEEK_INTERFACES, ZEEK_LOCAL_NETS, ZEEK_CLIENT
+sudo vi /etc/zeek-node/zeek-node.conf # set at least ZEEK_INTERFACES, ZEEK_LOCAL_NETS, WAZUH_MANAGER
 sudo install -m 0600 /dev/null /etc/zeek-node/wazuh-registration.pass
 sudo vi /etc/zeek-node/wazuh-registration.pass
 sudo ./install.sh --firewall 10.20.0.0/24   # the management network; omit --firewall to leave the firewall alone
@@ -162,7 +218,7 @@ After changing the configuration, `sudo systemctl restart zeek wazuh-agent`. To 
 ```bash
 git clone https://github.com/UK-Cyber-Defence/wazuh-zeek-node.git
 cd wazuh-zeek-node
-cp config/zeek-node.conf.example .env          # set at least ZEEK_INTERFACES, ZEEK_LOCAL_NETS, ZEEK_CLIENT
+cp config/zeek-node.conf.example .env          # set at least ZEEK_INTERFACES, ZEEK_LOCAL_NETS, WAZUH_MANAGER
 install -m 0600 /dev/null secrets/wazuh-registration.pass
 vi secrets/wazuh-registration.pass
 docker compose build
