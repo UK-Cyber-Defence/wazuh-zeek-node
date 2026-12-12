@@ -23,15 +23,15 @@ FROM ${UBUNTU_IMAGE} AS keyring
 ARG WAZUH_KEY_URL=https://packages.wazuh.com/key/GPG-KEY-WAZUH
 ARG WAZUH_KEY_FINGERPRINT=0DCFCA5547B19D2A6099506096B3EE5F29111145
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# Accepts the download only if it is exactly the one pinned key.
+COPY tools/pinned-key.sh /usr/local/bin/pinned-key
 RUN --mount=type=secret,id=build_ca,required=false \
     set -eux; \
     apt-get update; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl gpg; \
     ca=(); if [[ -s /run/secrets/build_ca ]]; then ca=(--cacert /run/secrets/build_ca); fi; \
     curl -fsS --proto '=https' --tlsv1.2 "${ca[@]}" -o /tmp/wazuh.asc "${WAZUH_KEY_URL}"; \
-    fpr="$(gpg --batch --show-keys --with-colons /tmp/wazuh.asc | awk -F: '$1 == "fpr" {print $10; exit}')"; \
-    [[ "${fpr}" == "${WAZUH_KEY_FINGERPRINT}" ]] || { echo "Wazuh key fingerprint mismatch: ${fpr}" >&2; exit 1; }; \
-    gpg --batch --dearmor -o /wazuh.gpg /tmp/wazuh.asc
+    pinned-key /tmp/wazuh.asc "${WAZUH_KEY_FINGERPRINT}" /wazuh.gpg
 
 # --------------------------------------------------------------- image ----
 FROM ${UBUNTU_IMAGE}

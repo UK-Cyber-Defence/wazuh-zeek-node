@@ -161,6 +161,9 @@ render_node_config_zeek() {
 redef UKCD::sensor_name = $(zeek_string "${CFG[ZEEK_SENSOR_NAME]}");
 redef UKCD::client = $(zeek_string "${CFG[ZEEK_CLIENT]}");
 redef digest_salt = $(zeek_string "${salt}");
+# Zeek's own ports are for this host alone. Without this a standalone Zeek
+# listens for control connections on every address, with no authentication.
+redef Broker::default_listen_address = "127.0.0.1";
 EOF
     [[ "${CFG[ZEEK_SHIP_REJECTED]}" == no ]] || echo 'redef UKCD::ship_rejected = T;'
     printf 'redef UKCD::ics_repeat_interval = %d min;\n' "${CFG[ZEEK_ICS_REPEAT_MINUTES]}"
